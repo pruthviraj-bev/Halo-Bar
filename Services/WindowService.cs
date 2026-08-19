@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -44,8 +45,29 @@ public class WindowService
     // X is owned by CompactLayoutController (HaloX); the window is never
     // positioned from a screen-relative constant.
 
-    // Actual taskbar height (DIPs), detected from DisplayArea on init.
+    // Actual taskbar dock edge, read from APPBARDATA.uEdge (see
+    // ComputeTaskbarHeightDips). Bottom is the Win11 default.
+    // Volatile: also read by the dedicated auto-hide slide thread.
+    private volatile TaskbarEdge _taskbarEdge = TaskbarEdge.Bottom;
+
+    // Actual taskbar thickness (DIPs) measured ALONG the window's strip axis:
+    // bottom/top → the rect height (horizontal strip), left/right → the rect
+    // width (a vertical taskbar's rect spans the full screen height). Detected
+    // from DisplayArea on init.
     private int _taskbarHeightDips = 48;
+
+    // Auto-hide state (ABM_GETSTATE & ABS_AUTOHIDE). Distinguishes an
+    // expectedly-hidden taskbar from one that is genuinely gone (Explorer down /
+    // restarting): auto-hide → hold normal geometry; unavailable → freeze.
+    // Volatile: also written by the dedicated auto-hide slide thread.
+    private volatile bool _taskbarAutoHide;
+
+    // Last FULL-SIZE taskbar thickness (DIPs) measured from ABM_GETTASKBARPOS,
+    // held while auto-hide collapses the taskbar to a sliver so the pill keeps
+    // its docked thickness instead of shrinking toward the minimum. Seeded with
+    // the existing 48-DIP default and replaced by the first full-size
+    // measurement — never a substitute for a real measurement when one exists.
+    private int _lastVisibleTaskbarHeightDips = 48;
 
     // Last resolved profile target; SetProfile dedupes against this so state changes
     // that keep the same enum (e.g. media toggling while Collapsed) still re-apply.
@@ -122,7 +144,7 @@ public class WindowService
 
     public event EventHandler<bool>? FullscreenStateChanged;
     private bool _lastFullscreenActive = false;
-    private bool _isHiddenForFullscreen = false;
+    private volatile bool _isHiddenForFullscreen = false;
 
     // Fullscreen signal debounce. Taskbar/Explorer churn can flap
     // IsFullscreenModeActive() for a few frames; acting on every flap causes a
@@ -132,6 +154,59 @@ public class WindowService
     private double _pendingFullscreenSinceMs;
     private readonly System.Diagnostics.Stopwatch _fsClock = new();
     private static readonly long FullscreenConfirmMs = 200;
+
+    // Auto-hide visual sync (Step 3.1 + follow-up). The taskbar's ACTUAL
+    // on-screen rect (GetWindowRect — a safe cached read, unlike SHAppBarMessage,
+    // so it can never reproduce the UI-thread hang) is sampled on a 16 ms
+    // cadence from a DEDICATED background thread, and Halo's window is
+    // translated in lockstep, giving the SAME slide the taskbar performs: up
+    // from below on reveal, down out of view on hide. No debounce needed — the
+    // pill mirrors the taskbar's position in real time.
+    //
+    // A dedicated thread (not a DispatcherQueueTimer) is used so the slide is
+    // immune to UI-thread stalls (pre-existing 150 ms service timers, per-move
+    // window processing) — the DispatcherQueueTimer version lagged the taskbar
+    // by ~100-150 ms because the 16 ms tick starved while the dispatcher was
+    // busy. GetWindowRect/SetWindowPos are safe from any thread; AppWindow
+    // Show/Hide and the drop-overlay sync are marshaled to the dispatcher.
+    // All state shared across the two threads below is volatile.
+    private Thread? _slideThread;
+    private volatile bool _slideThreadRunning;
+    private IntPtr _taskbarHwnd;
+    private volatile int _observedTaskbarFullPx;
+    private volatile int _slideOffsetPx;              // currently applied window offset
+    private volatile bool _overlayHiddenForSlide;     // drop overlay stashed while sliding
+    private readonly System.Diagnostics.Stopwatch _slideClock = new();
+    private static readonly TimeSpan SlideTick = TimeSpan.FromMilliseconds(16);
+    private static readonly int SlideMaxDeltaPerTick = 8; // px, smooths catch-up jumps
+    private const int SlideHiddenThresholdPx = 4;         // within 4 px of full → hide
+    private const int SlideRevealStartThicknessPx = 8;    // tray past the sliver → it is sliding out
+    
+
+    // Display-geometry snapshots consumed by the slide thread. Kept as volatile
+    // ints so the thread never reads the struct DisplayArea or the scale across
+    // threads; refreshed on init and on DPI/display change.
+    private volatile int _slideScreenLeftPx;
+    private volatile int _slideScreenTopPx;
+    private volatile int _slideScreenRightPx;
+    private volatile int _slideScreenBottomPx;
+    private volatile int _slideFullPxSnapshot;
+
+    // Base anchor (physical px) the slide returns to at off=0 — the envelope's
+    // FixedInit position. Set by InitializeWindow, read by the slide thread.
+    private volatile int _slideBaseLeftPx;
+    private volatile int _slideBaseTopPx;
+
+    // Set false at each reveal; set true once the UI thread re-asserts topmost
+    // with the pill at rest. Written by the slide thread, read by the same.
+    private volatile bool _topmostReasserted;
+
+    // The window is currently hidden from the desktop — either because a
+    // fullscreen app took over or because the auto-hidden taskbar tucked away.
+    // Both reasons must clear before Show() is issued again.
+    // Volatile: owned by the dispatcher (fullscreen/animations) but also read
+    // and written by the auto-hide slide thread.
+    private volatile bool _isHiddenCurrently;
 
     // Last geometry handed to the OS — used to log only real moves, keeping the
     // [MOVE] instrumentation quiet while unchanged frames are re-applied.
@@ -195,6 +270,21 @@ public class WindowService
     private static extern IntPtr SHAppBarMessage(int dwMessage, ref APPBARDATA pData);
 
     private const int ABM_GETTASKBARPOS = 5;
+
+    // Appbar edge values (shellapi.h). NOT the same ordering as TaskbarEdge:
+    // ABE_LEFT=0, ABE_TOP=1, ABE_RIGHT=2, ABE_BOTTOM=3.
+    private const int ABE_LEFT = 0;
+    private const int ABE_TOP = 1;
+    private const int ABE_RIGHT = 2;
+    private const int ABE_BOTTOM = 3;
+
+    // Appbar state queries. ABM_GETSTATE returns 0 for a normal visible
+    // taskbar, ABS_AUTOHIDE (0x1) when auto-hide is on, and 0 when Explorer is
+    // not running — so auto-hide is detected by the flag while availability is
+    // determined by the ABM_GETTASKBARPOS rect.
+    private const int ABM_GETSTATE = 4;
+    private const long ABS_AUTOHIDE = 0x00000001;
+    private const long ABS_ALWAYSONTOP = 0x00000002;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int pvAttribute, int cbAttribute);
@@ -507,11 +597,21 @@ public class WindowService
         // been closed" from ApplyGeometry during app teardown (observed after
         // the diagnostic auto-cycles exit). Unsubscribing here means the tick
         // never fires; ApplyGeometry also guards against it defensively.
-        _window.Closed += (_, _) => StopAnimations();
+        _window.Closed += (_, _) =>
+        {
+            StopAnimations();
+            StopSlideThread();
+            _zOrderTimer?.Stop();
+        };
 
         _cachedScale       = GetScaleFactor();
         _cachedDisplayArea = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
         _compactLayout.Scale = _cachedScale;
+        // Push the taskbar edge BEFORE CompactLayoutController.Start() runs
+        // (App.xaml.cs starts the controller before InitializeWindow), so its
+        // first MeasureAvailableWidthDips poll reads the correct orientation.
+        _taskbarEdge = ReadTaskbarEdge();
+        _compactLayout.Edge = _taskbarEdge;
 
         _currentWidthDip = _compactLayout.CurrentWidth;
         _currentHeightDip = 48;
@@ -530,10 +630,20 @@ public class WindowService
     {
         if ((args.DidPositionChange || args.DidSizeChange) && !_isAnimating)
         {
-            _cachedScale = GetScaleFactor();
-            _cachedDisplayArea = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
-            _compactLayout.Scale = _cachedScale;
-            _taskbarHeightDips = ComputeTaskbarHeightDips();
+            double newScale = GetScaleFactor();
+            if (newScale != _cachedScale)
+            {
+                // DPI/display changed — refresh the cached geometry and re-derive
+                // the taskbar height. Guarded so SHAppBarMessage (ComputeTaskbar-
+                // HeightDips) never runs per window move: the auto-hide slide
+                // moves the window every 16 ms, and a synchronous AppBar query
+                // per move starves the slide tick (the 0xC000027B hang pattern).
+                _cachedScale = newScale;
+                _cachedDisplayArea = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+                _compactLayout.Scale = _cachedScale;
+                _taskbarHeightDips = ComputeTaskbarHeightDips();
+                UpdateSlideAnchors();   // slide thread reads volatile snapshots, never the structs
+            }
         }
     }
 
@@ -582,11 +692,23 @@ public class WindowService
         int winH = expH + lift;
         var da = _cachedDisplayArea ?? DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
         int fx = da.WorkArea.X + (int)Math.Round(_compactLayout.HaloX * _cachedScale);
-        int fy = da.OuterBounds.Y + da.OuterBounds.Height - winH;
+        // Top-docked taskbar: hang the fixed envelope from the work area's TOP
+        // edge (below the taskbar) instead of pinning it to the screen bottom —
+        // the expanded dashboard then sits coherently just below the taskbar
+        // and the collapsed pill is never bottom-anchored.
+        int fy = _taskbarEdge == TaskbarEdge.Top
+            ? da.WorkArea.Y
+            : da.OuterBounds.Y + da.OuterBounds.Height - winH;
         _currentWidthDip = ResolveProfileSize(WindowProfile.Collapsed).Width;
         _currentHeightDip = _taskbarHeightDips;
         _appWindow.MoveAndResize(new RectInt32(fx, fy, expW, winH));
         _lastApplied = new RectInt32(fx, fy, expW, winH);
+        // Base anchor for the slide: the envelope's exact resting position. The
+        // slide moves the window RELATIVELY (delta from the current rect), so if
+        // anything shifts the window during a cycle the pill's base drifts — the
+        // atRest block snaps it back to these coordinates.
+        _slideBaseLeftPx = fx;
+        _slideBaseTopPx = fy;
         Logger.Info($"[WINDOW] FixedInit rect=({fx},{fy},{expW}x{winH}) taskbarDips={_taskbarHeightDips} tMs={Environment.TickCount64}");
         Logger.Info($"[WINDOW] MotionDurations expandMs={ExpandAnimMs:F0} collapseMs={CollapseAnimMs:F0} curve=easeOutCubic v0={MotionDiagnostics.FreshV0:F1}");
 
@@ -1009,7 +1131,7 @@ public class WindowService
         try
         {
             if (_dropOverlay == null) return;
-            bool show = (collapsed || _oleDropTarget?.IsDragActive == true) && !_isHiddenForFullscreen;
+            bool show = (collapsed || _oleDropTarget?.IsDragActive == true) && !_isHiddenCurrently;
             _dropOverlay.Update(regX, regY, regW, regH, show);
         }
         catch (Exception ex)
@@ -1720,6 +1842,15 @@ public class WindowService
         _zOrderTimer.Tick += (_, _) => ForceAboveTaskbar();
         _zOrderTimer.Start();
         Logger.Info("Z-order guard timer started (150 ms).");
+
+        // Step 3.1: a dedicated background thread mirrors the auto-hidden
+        // taskbar's slide in real time at a 16 ms cadence (GetWindowRect only —
+        // no SHAppBarMessage, so it cannot hang; SetWindowPos from any thread is
+        // safe). A thread — not a DispatcherQueueTimer — keeps the slide ticking
+        // even while the UI thread is busy, so Halo rides the taskbar's slide
+        // instead of trailing/pop-popping.
+        UpdateSlideAnchors();
+        StartSlideThread();
     }
 
     private void ForceAboveTaskbar()
@@ -1727,8 +1858,9 @@ public class WindowService
         SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
         // PASS 53: keep the drop-target overlay directly BELOW the main HWND in
-        // the topmost band (and hidden during fullscreen, matching the main).
-        _dropOverlay?.ReassertZOrder(_hwnd, _isHiddenForFullscreen);
+        // the topmost band (and hidden whenever the main is hidden, so no OLE
+        // drop can resolve to an invisible target).
+        _dropOverlay?.ReassertZOrder(_hwnd, _isHiddenCurrently);
 
         // Pass 26/27: SetWindowPos z-order re-asserts (and Show/Hide/Activate)
         // can reset the DWM non-client attributes. Pass 27 proved the visible
@@ -1752,22 +1884,8 @@ public class WindowService
             {
                 _lastFullscreenActive = isFullscreen;
                 _pendingFullscreen = null;
-                if (isFullscreen)
-                {
-                    _isHiddenForFullscreen = true;
-                    Logger.Info("[WINDOW] fullscreen confirmed — Hide().");
-                    _appWindow.Hide();
-                }
-                else
-                {
-                    _isHiddenForFullscreen = false;
-                    Logger.Info("[WINDOW] fullscreen exited — Show().");
-                    _appWindow.Show();
-                    // Re-assert TOPMOST after Show(), since Show() may reset Z-order
-                    SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    ReassertDwmAttributes(); // Show() can also reset the DWM frame attributes
-                    UpdateDropOverlayFromWindow(); // PASS 53: unhide the overlay
-                }
+                _isHiddenForFullscreen = isFullscreen;
+                ApplyVisibilityState("fullscreen");
                 FullscreenStateChanged?.Invoke(this, isFullscreen);
             }
         }
@@ -1778,8 +1896,265 @@ public class WindowService
             _pendingFullscreen = null;
         }
 
-        // Skip SetWindowPos when hidden — window is not visible
-        if (_isHiddenForFullscreen) return;
+        // Skip SetWindowPos when hidden — window is not visible. (Auto-hide
+        // sliding + hide/show is owned by the 16 ms slide thread.)
+        if (_isHiddenCurrently) return;
+    }
+
+    /// <summary>
+    /// Step 3.1: dedicated background thread (16 ms cadence) that mirrors the
+    /// auto-hidden taskbar in real time. GetWindowRect is a cached
+    /// window-manager read (no message to the shell), so this cannot reproduce
+    /// the SHAppBarMessage UI-thread hang; SetWindowPos is safe from any
+    /// thread. The window is translated along the dock axis by the same offset
+    /// the taskbar has slid, so Halo rides the taskbar's own slide animation —
+    /// up from below on reveal, down out of view on hide — instead of popping
+    /// in/out. AppWindow Show/Hide and the drop-overlay sync are marshaled to
+    /// the dispatcher via <see cref="_dispatcherQueue"/>.
+    /// </summary>
+    private void FollowTaskbarSlideCore()
+    {
+        if (_isHiddenForFullscreen)   // fullscreen owns visibility
+        {
+            return;
+        }
+        if (_hwnd == IntPtr.Zero) return;
+
+        // Read the taskbar's live on-screen rect (physical px, matching the
+        // app's DPI-aware coordinate space used by SetWindowPos).
+        if (_taskbarHwnd == IntPtr.Zero || !GetWindowRect(_taskbarHwnd, out RECT rc))
+        {
+            _taskbarHwnd = FindWindow("Shell_TrayWnd", null);
+            if (_taskbarHwnd == IntPtr.Zero || !GetWindowRect(_taskbarHwnd, out rc)) return;
+        }
+
+        int fullPx = Math.Max(_slideFullPxSnapshot, _observedTaskbarFullPx);
+        int thickness = _taskbarEdge is TaskbarEdge.Left or TaskbarEdge.Right
+            ? Math.Max(0, Math.Min(rc.Right, _slideScreenRightPx) - Math.Max(rc.Left, _slideScreenLeftPx))
+            : Math.Max(0, Math.Min(rc.Bottom, _slideScreenBottomPx) - Math.Max(rc.Top, _slideScreenTopPx));
+        if (thickness >= fullPx / 2)
+        {
+            // Revealed (or auto-hide off): refresh the full-thickness reference
+            // so the offset/hide threshold self-calibrate across DPI/taskbar
+            // changes.
+            _observedTaskbarFullPx = Math.Max(_observedTaskbarFullPx, thickness);
+        }
+        else if (thickness > 0)
+        {
+            _taskbarAutoHide = true;           // a sliver proves auto-hide is on
+        }
+        if (thickness <= 0) return;
+
+        // Desired slide offset along the dock axis (0 = taskbar fully visible,
+        // fullPx = fully tucked). Suppressed while the dashboard is expanded so
+        // the in-use island is never yanked away from the pointer.
+        bool expanded = App.IslandController.IsExpanded;
+        int target = 0;
+        if (!expanded)
+        {
+            target = _taskbarEdge switch
+            {
+                TaskbarEdge.Bottom => rc.Top - (_slideScreenBottomPx - fullPx),
+                TaskbarEdge.Top => (_slideScreenTopPx + fullPx) - rc.Bottom,
+                TaskbarEdge.Right => rc.Left - (_slideScreenRightPx - fullPx),
+                TaskbarEdge.Left => (_slideScreenLeftPx + fullPx) - rc.Right,
+            };
+            target = Math.Clamp(target, 0, fullPx);
+        }
+
+        // Move toward the target by at most SlideMaxDeltaPerTick px, so even a
+        // catch-up jump (expanded guard released while the taskbar was already
+        // tucked) still animates smoothly instead of snapping.
+        int delta = Math.Clamp(target - _slideOffsetPx, -SlideMaxDeltaPerTick, SlideMaxDeltaPerTick);
+        if (delta != 0)
+        {
+            if (_isHiddenCurrently && thickness > SlideRevealStartThicknessPx)
+            {
+                // A reveal is starting: the tray has genuinely risen past the
+                // sliver. Show the window with a native ShowWindow — instant
+                // and thread-safe (AppWindow.Show re-inits the render surface
+                // and was measured ~190 ms slow; native SW_SHOWNOACTIVATE is
+                // ~µs), so the pill appears the moment the tray starts rising
+                // and glides up in lockstep instead of trailing it. Re-assert
+                // DWM attributes (Show resets them). NO SetWindowPos(TOPMOST)
+                // here: re-entering the topmost band costs ~160-200 ms of DWM
+                // work, and this thread must never block — the pill would sit
+                // frozen at the tuck position until it finished (measured).
+                // Topmost is restored once, on the UI thread, when the pill
+                // reaches rest (see atRest block below).
+                _isHiddenCurrently = false;
+                _topmostReasserted = false;
+                Logger.Info("[WINDOW] shown (auto-hide slide).");
+                ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
+                ReassertDwmAttributes();
+                // Re-sync the slide's offset to the ACTUAL window displacement so
+                // a drift inherited from a previous cycle (e.g. InitializeWindow
+                // or another actor moved the window while off-tracking was stale)
+                // is absorbed by the slide itself: the pill then lands EXACTLY on
+                // the base anchor instead of a few px off. Only when the window is
+                // genuinely at a tuck-like position (valid slide range), so startup
+                // transients never hijack the offset.
+                if (GetWindowRect(_hwnd, out RECT driftRect))
+                {
+                    int drift = (_taskbarEdge is TaskbarEdge.Left or TaskbarEdge.Right)
+                        ? driftRect.Left - _slideBaseLeftPx
+                        : driftRect.Top - _slideBaseTopPx;
+                    if (drift >= 0 && drift <= _slideFullPxSnapshot)
+                        _slideOffsetPx = drift;
+                }
+            }
+            if (!MoveWindowBy(delta)) return;
+            _slideOffsetPx += delta;
+        }
+
+        // Hide when the pill has slid fully out of view below the screen edge.
+        bool fullyHidden = !expanded && _slideOffsetPx >= fullPx - SlideHiddenThresholdPx;
+        if (fullyHidden && !_isHiddenCurrently)
+        {
+            _isHiddenCurrently = true;
+            Logger.Info("[WINDOW] hidden (auto-hide).");
+            ShowWindow(_hwnd, SW_HIDE);
+        }
+
+        // Drop overlay: stashed for the whole slide (a moving pill is not a
+        // drop target), re-synced to the window's resting position on return.
+        bool atRest = _slideOffsetPx == 0 && !expanded;
+        if (atRest && !_isHiddenCurrently)
+        {
+            if (!_topmostReasserted)
+            {
+                // The pill is back at base after a reveal. Re-enter the topmost
+                // band exactly once, off the slide thread (SetWindowPos(TOPMOST)
+                // costs ~160-200 ms of DWM work on a just-shown window; running it
+                // here, on the UI thread via the dispatcher, keeps the slide thread
+                // unblocked). Once in the band, the 150 ms z-order guard's re-asserts
+                // are fast no-ops.
+                _topmostReasserted = true;
+                Logger.Info("[WINDOW] topmost re-assert queued (pill at rest).");
+                _dispatcherQueue?.TryEnqueue(ForceAboveTaskbar);
+            }
+            // Re-anchor the pill to the envelope's exact base position. The slide
+            // moves the window relatively, so external shifts (startup transients,
+            // DWM) can leave the base a few px off; snap once per rest so the pill
+            // always settles at the dock geometry. Plain SetWindowPos (no z-order
+            // change) is ~µs on the slide thread — only the TOPMOST transition is
+            // slow, and that never runs here.
+            if (GetWindowRect(_hwnd, out RECT baseRect)
+                && (baseRect.Left != _slideBaseLeftPx || baseRect.Top != _slideBaseTopPx))
+            {
+                SetWindowPos(_hwnd, IntPtr.Zero, _slideBaseLeftPx, _slideBaseTopPx, 0, 0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                _lastApplied = new RectInt32(_slideBaseLeftPx, _slideBaseTopPx,
+                    baseRect.Right - baseRect.Left, baseRect.Bottom - baseRect.Top);
+                Logger.Info($"[WINDOW] re-anchored to base ({_slideBaseLeftPx},{_slideBaseTopPx}).");
+            }
+        }
+        if (!atRest && !_overlayHiddenForSlide)
+        {
+            _overlayHiddenForSlide = true;
+            var hwnd = _hwnd;
+            _dispatcherQueue?.TryEnqueue(() => _dropOverlay?.ReassertZOrder(hwnd, true));
+        }
+        else if (atRest && _overlayHiddenForSlide)
+        {
+            _overlayHiddenForSlide = false;
+            var hwnd = _hwnd;
+            _dispatcherQueue?.TryEnqueue(() =>
+            {
+                _dropOverlay?.ReassertZOrder(hwnd, false);
+                UpdateDropOverlayFromWindow();
+            });
+        }
+    }
+
+    private void StartSlideThread()
+    {
+        if (_slideThreadRunning) return;
+        _slideThreadRunning = true;
+        _slideThread = new Thread(SlideThreadLoop) { IsBackground = true, Name = "AutoHideSlide" };
+        _slideThread.Start();
+        Logger.Info("Auto-hide slide thread started (16 ms cadence).");
+    }
+
+    private void StopSlideThread()
+    {
+        _slideThreadRunning = false;
+        _slideThread?.Join(500);
+        _slideThread = null;
+    }
+
+    private void SlideThreadLoop()
+    {
+        _slideClock.Restart();
+        long next = 0;
+        while (_slideThreadRunning)
+        {
+            try { FollowTaskbarSlideCore(); }
+            catch { /* a transient error must never kill the slide */ }
+            next += (long)SlideTick.TotalMilliseconds;
+            long elapsed = _slideClock.ElapsedMilliseconds;
+            long wait = next - elapsed;
+            if (wait > 0) Thread.Sleep((int)wait);
+            else if (wait < -SlideMaxDeltaPerTick) next = elapsed; // resync after a stall
+        }
+    }
+
+    /// <summary>
+    /// Refreshes the display-geometry snapshots the slide thread reads (volatile
+    /// ints — the thread never touches the struct DisplayArea or the scale
+    /// directly). Called on init and whenever the DPI/display changes.
+    /// </summary>
+    private void UpdateSlideAnchors()
+    {
+        var da = _cachedDisplayArea ?? DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+        _slideScreenLeftPx = da.OuterBounds.X;
+        _slideScreenTopPx = da.OuterBounds.Y;
+        _slideScreenRightPx = da.OuterBounds.X + da.OuterBounds.Width;
+        _slideScreenBottomPx = da.OuterBounds.Y + da.OuterBounds.Height;
+        _slideFullPxSnapshot = Math.Max(32, (int)Math.Round(_taskbarHeightDips * _cachedScale));
+    }
+
+    /// <summary>Moves the window by <paramref name="delta"/> px along the dock
+    /// axis (y for top/bottom taskbars, x for left/right), keeping the drop
+    /// overlay in lockstep (it derives its position via ClientToScreen).</summary>
+    private bool MoveWindowBy(int delta)
+    {
+        if (!GetWindowRect(_hwnd, out RECT r)) return false;
+        int x = r.Left, y = r.Top;
+        if (_taskbarEdge is TaskbarEdge.Left or TaskbarEdge.Right) x += delta;
+        else y += delta;
+        SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // Size comes from the same rect read (never _lastApplied, which the
+        // dispatcher may be writing concurrently) — no torn struct reads.
+        _lastApplied = new RectInt32(x, y, r.Right - r.Left, r.Bottom - r.Top);
+        return true;
+    }
+
+    /// <summary>
+    /// Single hide/show funnel for every reason (fullscreen takeover, taskbar
+    /// auto-hide). The window stays hidden until ALL reasons clear. Show() re-
+    /// asserts TOPMOST + DWM attributes (both reset by Show/Hide) and unhides
+    /// the drop-target overlay so OLE drops keep resolving to it.
+    /// </summary>
+    private void ApplyVisibilityState(string reason)
+    {
+        bool shouldHide = _isHiddenForFullscreen;
+        if (shouldHide && !_isHiddenCurrently)
+        {
+            _isHiddenCurrently = true;
+            Logger.Info($"[WINDOW] hidden ({reason}).");
+            _appWindow.Hide();
+        }
+        else if (!shouldHide && _isHiddenCurrently)
+        {
+            _isHiddenCurrently = false;
+            Logger.Info($"[WINDOW] shown ({reason}).");
+            _appWindow.Show();
+            // Re-assert TOPMOST after Show(), since Show() may reset Z-order
+            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            ReassertDwmAttributes(); // Show() can also reset the DWM frame attributes
+            UpdateDropOverlayFromWindow(); // PASS 53: unhide the overlay
+        }
     }
 
     private void WinEventProc(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
@@ -1875,12 +2250,64 @@ public class WindowService
         data.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
         SHAppBarMessage(ABM_GETTASKBARPOS, ref data);
 
-        int taskbarPhysical = data.rc.Bottom - data.rc.Top;
+        // Auto-hide is the one legitimate reason the taskbar rect collapses to
+        // a sliver. Detected explicitly (ABM_GETSTATE, not inferred from the
+        // rect) so an auto-hidden taskbar is never mistaken for a broken or
+        // missing one. Change-only log — never per-frame.
+        bool autoHide = QueryAutoHideState();
+        if (autoHide != _taskbarAutoHide)
+        {
+            _taskbarAutoHide = autoHide;
+            Logger.Info($"Taskbar auto-hide {(autoHide ? "ENABLED" : "disabled")} (ABM_GETSTATE).");
+        }
+
+        // Only trust uEdge when the query returned a real rectangle; a failed
+        // query yields a zero rect and a meaningless edge, in which case the
+        // WorkArea fallback below derives the thickness geometrically from the
+        // already-known _taskbarEdge.
+        if (data.rc.Right > data.rc.Left && data.rc.Bottom > data.rc.Top)
+        {
+            _taskbarEdge = MapTaskbarEdge(data.uEdge);
+            _compactLayout.Edge = _taskbarEdge;
+        }
+
+        // The strip Halo Bar lives in is measured ALONG the taskbar's dock axis:
+        // a bottom/top taskbar contributes its rect HEIGHT (horizontal strip),
+        // while a left/right taskbar contributes its rect WIDTH — its rect
+        // spans the full screen height, and treating that as a pill height
+        // would make the pill screen-height-sized.
+        int taskbarPhysical = _taskbarEdge is TaskbarEdge.Left or TaskbarEdge.Right
+            ? data.rc.Right - data.rc.Left
+            : data.rc.Bottom - data.rc.Top;
+
+        // Auto-hide: a collapsed sliver (thickness far below the held normal
+        // thickness) is the taskbar's on-screen size only while hidden — using
+        // it would shrink the pill toward the minimum and detach it. Hold the
+        // last full-size thickness instead; any real full-size rect refreshes
+        // the held value so the moment auto-hide is disabled (or the taskbar
+        // reveals) the measured thickness is current again.
+        int heldPhysical = (int)Math.Round(_lastVisibleTaskbarHeightDips * _cachedScale);
+        if (_taskbarAutoHide && taskbarPhysical > 0 && taskbarPhysical < heldPhysical / 2)
+        {
+            taskbarPhysical = heldPhysical;
+        }
+        else if (taskbarPhysical > 0)
+        {
+            _lastVisibleTaskbarHeightDips = Math.Max(32, (int)Math.Round(taskbarPhysical / _cachedScale));
+        }
 
         if (taskbarPhysical <= 0)
         {
             var da = _cachedDisplayArea ?? DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
-            taskbarPhysical = da.OuterBounds.Height - (da.WorkArea.Y + da.WorkArea.Height);
+            taskbarPhysical = _taskbarEdge switch
+            {
+                TaskbarEdge.Top => da.WorkArea.Y - da.OuterBounds.Y,
+                TaskbarEdge.Left => da.WorkArea.X - da.OuterBounds.X,
+                TaskbarEdge.Right => (da.OuterBounds.X + da.OuterBounds.Width) - (da.WorkArea.X + da.WorkArea.Width),
+                _ => da.OuterBounds.Height - (da.WorkArea.Y + da.WorkArea.Height),
+            };
+            if (taskbarPhysical > 0)
+                _lastVisibleTaskbarHeightDips = Math.Max(32, (int)Math.Round(taskbarPhysical / _cachedScale));
         }
 
         if (taskbarPhysical <= 0)
@@ -1890,8 +2317,32 @@ public class WindowService
         }
 
         int dips = (int)Math.Round(taskbarPhysical / _cachedScale);
-        Logger.Info($"ComputeTaskbarHeightDips (P/Invoke): {taskbarPhysical}px → {dips} DIPs.");
+        Logger.Info($"ComputeTaskbarHeightDips (P/Invoke): uEdge={data.uEdge} edge={_taskbarEdge} autoHide={_taskbarAutoHide} {taskbarPhysical}px → {dips} DIPs.");
         return Math.Max(32, dips);
+    }
+
+    private bool QueryAutoHideState()
+    {
+        var data = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)) };
+        IntPtr state = SHAppBarMessage(ABM_GETSTATE, ref data);
+        return (state.ToInt64() & ABS_AUTOHIDE) != 0;
+    }
+
+    private static TaskbarEdge MapTaskbarEdge(int uEdge) => uEdge switch
+    {
+        ABE_LEFT => TaskbarEdge.Left,
+        ABE_TOP => TaskbarEdge.Top,
+        ABE_RIGHT => TaskbarEdge.Right,
+        _ => TaskbarEdge.Bottom, // ABE_BOTTOM and any unrecognized value
+    };
+
+    private TaskbarEdge ReadTaskbarEdge()
+    {
+        var data = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)) };
+        SHAppBarMessage(ABM_GETTASKBARPOS, ref data);
+        return data.rc.Right > data.rc.Left && data.rc.Bottom > data.rc.Top
+            ? MapTaskbarEdge(data.uEdge)
+            : _taskbarEdge;
     }
 
     // ── Profile counters (temporary — remove after profiling).
@@ -2114,8 +2565,16 @@ public class WindowService
         {
             _cachedScale = GetScaleFactor();
             _cachedDisplayArea = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
-            _taskbarHeightDips = ComputeTaskbarHeightDips();
 
+            // NOTE: the taskbar thickness is NOT re-measured here. Taskbar
+            // measurement goes through SHAppBarMessage, which performs an
+            // unbounded SendMessage to the shell's appbar window — that call
+            // deadlocked the UI thread here (0xC000027B, ~17 s after startup)
+            // whenever the shell was momentarily unable to answer, freezing the
+            // first compact animation. _taskbarHeightDips / _taskbarEdge /
+            // _taskbarAutoHide are already measured in InitializeWindow and are
+            // correct for the first animation; mid-run re-measurement belongs to
+            // the deferred DPI/display-change refresh work.
             _isAnimating = true;
             _stopwatch.Restart();
             Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnRendering;
@@ -2335,6 +2794,16 @@ public class WindowService
         var da = _cachedDisplayArea ?? DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
         double scale = _cachedScale;
 
+        int x = da.WorkArea.X + (int)Math.Round(_compactLayout.HaloX * scale);
+
+        // A top-docked taskbar turns the anchor edge upside down: instead of
+        // pinning the window bottom to the screen bottom (bottom/left/right
+        // taskbars), hang it from the work area's TOP edge so the dashboard sits
+        // coherently just below the top taskbar and the pill is never
+        // bottom-anchored.
+        if (_taskbarEdge == TaskbarEdge.Top)
+            return new PointInt32(x, da.WorkArea.Y);
+
         double currentHeightDips = rawHeightPhysical / scale;
         double collapsedHeight = _taskbarHeightDips;
         // PASS 1: expanded envelope height (640 dashboard + 3 clearance) — the
@@ -2352,7 +2821,6 @@ public class WindowService
 
         double bottomOffsetDips = progress * _taskbarHeightDips;
 
-        int x = da.WorkArea.X + (int)Math.Round(_compactLayout.HaloX * scale);
         int screenBottom = da.OuterBounds.Y + da.OuterBounds.Height;
         int y = screenBottom - rawHeightPhysical - (int)Math.Round(bottomOffsetDips * scale);
 

@@ -112,6 +112,13 @@ public sealed class CompactLayoutController
     /// </summary>
     public double Scale { get; set; } = 1.0;
 
+    /// <summary>
+    /// Taskbar dock edge, owned by WindowService (read from APPBARDATA.uEdge).
+    /// Vertical (left/right) taskbars change how the available width is measured
+    /// — the app-button strip only exists on horizontal taskbars.
+    /// </summary>
+    public TaskbarEdge Edge { get; set; } = TaskbarEdge.Bottom;
+
     /// <summary>Pill left edge X (DIPs, relative to the screen's left edge).</summary>
     public double HaloX { get; private set; }
 
@@ -176,10 +183,21 @@ public sealed class CompactLayoutController
         double now = _clock.Elapsed.TotalMilliseconds;
         double raw = MeasureAvailableWidthDips();
 
-        // Signal loss (Explorer restart, auto-hide, transient rebuild): freeze the
+        // Signal loss (Explorer restart, transient rebuild): freeze the
         // current geometry and wait. Never guess, never reset, never hide.
+        // Auto-hide is NOT signal loss: when the taskbar is expectedly
+        // off-screen the strip is momentarily unmeasurable, so holding the last
+        // geometry is normal — and it re-arms automatically on the next poll
+        // once the taskbar reveals or auto-hide is disabled.
         if (raw < 0)
         {
+            if (IsTaskbarAutoHide())
+            {
+                _hasCandidate = false;
+                PendingWidth = null;
+                State = CompactLayoutState.Waiting;
+                return;
+            }
             if (!_signalLost)
             {
                 _signalLost = true;
@@ -265,41 +283,74 @@ public sealed class CompactLayoutController
     }
 
     /// <summary>
-    /// Measures the free-zone width the pill may occupy: the horizontal room
-    /// between the screen's left edge and the app-button strip's left edge, minus
-    /// the pill's margins. The strip's left edge is the only boundary the
-    /// controller needs — the pill is anchored at X=0 and never extends into the
-    /// app buttons. Returns -1 when the signal is unavailable.
+    /// Measures the free-zone width the pill may occupy. For a horizontal
+    /// (bottom/top) taskbar this is the room between the screen's left edge and
+    /// the app-button strip's left edge, minus the pill's margins — the strip's
+    /// left edge is the only boundary the controller needs. For a vertical
+    /// (left/right) taskbar there is no horizontal app-button strip, so the
+    /// pill is bounded by the work area's right edge instead. Returns -1 when
+    /// the signal is unavailable.
     /// </summary>
     public double MeasureAvailableWidthDips()
     {
         double scale = Scale;
+        double appStripLeft;
 
-        IntPtr tray = FindWindow("Shell_TrayWnd", null);
-        if (tray == IntPtr.Zero) return -1;
+        if (Edge is TaskbarEdge.Left or TaskbarEdge.Right)
+        {
+            // Vertical taskbar: the horizontal pill is bounded by the work
+            // area's right edge. Left-docked → the whole screen width (the
+            // taskbar hugs the left wall); right-docked → the tray's left edge
+            // is exactly the work area's left boundary.
+            if (Edge == TaskbarEdge.Right)
+            {
+                IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                if (tray == IntPtr.Zero) return -1;
+                if (!GetWindowRect(tray, out RECT trayRect)) return -1;
+                if (trayRect.Left <= 0) return -1;
+                appStripLeft = trayRect.Left / scale;
+            }
+            else
+            {
+                appStripLeft = GetSystemMetrics(SM_CXSCREEN) / scale;
+            }
+        }
+        else
+        {
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            if (tray == IntPtr.Zero) return -1;
 
-        // Tasklist strip lives at varying depths depending on the Windows
-        // version (Win11 24H2 nests it under ReBarWindow32), so search
-        // recursively instead of assuming a fixed hierarchy.
-        IntPtr taskList = FindChildWindow(tray, "MSTaskListWClass");
-        if (taskList == IntPtr.Zero)
-            taskList = FindChildWindow(tray, "MSTaskSwWClass");
-        if (taskList == IntPtr.Zero) return -1;
+            // Tasklist strip lives at varying depths depending on the Windows
+            // version (Win11 24H2 nests it under ReBarWindow32), so search
+            // recursively instead of assuming a fixed hierarchy.
+            IntPtr taskList = FindChildWindow(tray, "MSTaskListWClass");
+            if (taskList == IntPtr.Zero)
+                taskList = FindChildWindow(tray, "MSTaskSwWClass");
+            if (taskList == IntPtr.Zero) return -1;
 
-        if (!GetWindowRect(taskList, out RECT stripRect)) return -1;
-        if (stripRect.Left <= 0) return -1;
+            if (!GetWindowRect(taskList, out RECT stripRect)) return -1;
+            if (stripRect.Left <= 0) return -1;
 
-        // The pill is anchored at X=0, so it is bounded on the right by where the
-        // app-button strip begins (MSTaskSwWClass.Left == ReBarWindow32.Left in
-        // the current layout). Detecting Start/Search separately proved flaky
-        // (icon mode exposes no HWND), so the strip's left edge is the single,
-        // stable boundary consumed by the anchor strategy.
-        double appStripLeft = stripRect.Left / scale;
+            // The pill is anchored at X=0, so it is bounded on the right by where the
+            // app-button strip begins (MSTaskSwWClass.Left == ReBarWindow32.Left in
+            // the current layout). Detecting Start/Search separately proved flaky
+            // (icon mode exposes no HWND), so the strip's left edge is the single,
+            // stable boundary consumed by the anchor strategy.
+            appStripLeft = stripRect.Left / scale;
+        }
+
+        // While the taskbar is auto-hidden the strip may be laid out at a
+        // degenerate position; a boundary that tiny is a measurement artifact,
+        // not the real free zone — signal "unavailable" so Poll holds the last
+        // width instead of collapsing the pill. A real app-button strip always
+        // starts far right of this floor.
+        if (IsTaskbarAutoHide() && appStripLeft < 60)
+            return -1;
 
         // Package the DIP-converted measurement and let the anchor strategy
         // decide where the pill goes. The strategy is the only place that
         // computes haloX / available.
-        var snapshot = new TaskbarSnapshot(appStripLeft);
+        var snapshot = new TaskbarSnapshot(appStripLeft, Edge);
 
         AnchorResult result = _strategy.Resolve(snapshot);
         HaloX = result.X;
@@ -363,6 +414,40 @@ public sealed class CompactLayoutController
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    private const int SM_CXSCREEN = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct APPBARDATA
+    {
+        public int cbSize;
+        public IntPtr hWnd;
+        public int uCallbackMessage;
+        public int uEdge;
+        public RECT rc;
+        public IntPtr lParam;
+    }
+
+    [DllImport("shell32.dll", CallingConvention = CallingConvention.StdCall)]
+    private static extern IntPtr SHAppBarMessage(int dwMessage, ref APPBARDATA pData);
+
+    private const int ABM_GETSTATE = 4;
+    private const long ABS_AUTOHIDE = 0x00000001;
+
+    /// <summary>
+    /// True when the Windows taskbar has auto-hide enabled. Distinguishes an
+    /// expectedly-hidden taskbar (strip momentarily unmeasurable → hold last
+    /// geometry) from a genuinely unavailable one (Explorer down → freeze).
+    /// </summary>
+    private bool IsTaskbarAutoHide()
+    {
+        var data = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)) };
+        IntPtr state = SHAppBarMessage(ABM_GETSTATE, ref data);
+        return (state.ToInt64() & ABS_AUTOHIDE) != 0;
+    }
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT lpPoint);

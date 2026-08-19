@@ -48,9 +48,15 @@ public sealed class FixedHomeAnchorStrategy : IAnchorStrategy
         // strip itself + UnmeasuredIconBuffer for the Start/Search visuals that
         // sit left of the strip but are not reliably measurable); position
         // never moves.
+        //
+        // A vertical (left/right) taskbar has no Start/Search visuals left of
+        // the pill to buffer for — the UnmeasuredIconBuffer is only meaningful
+        // on horizontal (bottom/top) taskbars, where the pill anchors against
+        // the app-button strip.
         const double LeftOffsetDip = 4;
+        bool horizontal = snapshot.Edge is TaskbarEdge.Bottom or TaskbarEdge.Top;
         double boundary = snapshot.AppStripLeft;
-        double available = boundary - CompactLayoutController.SafetyMargin - UnmeasuredIconBuffer;
+        double available = boundary - CompactLayoutController.SafetyMargin - (horizontal ? UnmeasuredIconBuffer : 0);
         double width = Math.Min(CompactLayoutController.CompactIdealWidth, Math.Max(0, available));
 
         if (Math.Abs(boundary - _lastLoggedBoundary) >= 1.0
@@ -58,7 +64,7 @@ public sealed class FixedHomeAnchorStrategy : IAnchorStrategy
         {
             _lastLoggedBoundary = boundary;
             _lastLoggedWidth = width;
-            Logger.Info($"[ANCHOR-FIXEDHOME] x={LeftOffsetDip} width={width:F1} available={available:F1} boundary={boundary:F1} buffer={UnmeasuredIconBuffer} source=appStripLeft");
+            Logger.Info($"[ANCHOR-FIXEDHOME] x={LeftOffsetDip} width={width:F1} available={available:F1} boundary={boundary:F1} buffer={(horizontal ? UnmeasuredIconBuffer : 0)} edge={snapshot.Edge} source=appStripLeft");
         }
 
         return new AnchorResult(LeftOffsetDip, width);
