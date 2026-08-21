@@ -46,6 +46,19 @@ public sealed partial class MainWindow : Window
     private DesktopAcrylicController? _acrylicController;
     private SystemBackdropConfiguration? _configuration;
 
+    // STEP 5 (V1.1): which transparency surface is live this run. The app must
+    // know its state and never repeatedly retry a known failure.
+    private HaloTransparencyState _transparencyState = HaloTransparencyState.Fallback;
+
+    private enum HaloTransparencyState
+    {
+        Fallback,                   // deliberate in-app surface (diag modes / A/B)
+        Applied,                    // system acrylic armed successfully
+        Unsupported,                // DesktopAcrylicController.IsSupported() == false
+        SystemTransparencyDisabled, // Windows "Transparency effects" OFF
+        Failed,                     // init threw, or the system removed the material
+    }
+
     // Acrylic capability diagnostics (LogAcrylicCompositionDiagnostics):
     // RtlGetVersion + DwmIsCompositionEnabled via P/Invoke.
     [StructLayout(LayoutKind.Sequential)]
@@ -301,59 +314,114 @@ public sealed partial class MainWindow : Window
             || Helpers.MotionDiagnostics.EnableP40NoWindowContent
             || Helpers.MotionDiagnostics.EnableP42EmptyContent;
         bool wantWindowBackdrop = !p39DisableBackdrop
-            && DesktopAcrylicController.IsSupported()
             && (Environment.GetEnvironmentVariable("HALO_P37_SHAPED") != "1"
                 || Environment.GetEnvironmentVariable("HALO_P27_WINACRYLIC") == "1");
         if (p39DisableBackdrop)
             Helpers.Logger.Info("[P39-SURFACE] MODE A/C active — window-level backdrop SKIPPED (pixel-source isolation).");
-        if (wantWindowBackdrop)
+        // STEP 5 (V1.1) policy gate: with Windows "Transparency effects" OFF the
+        // system renders any backdrop as its opaque fallback tint even though
+        // IsSupported()==true (API availability ≠ policy). Detect once and go
+        // straight to the intentional in-app surface — no controller is created
+        // that cannot succeed.
+        if (!IsSystemTransparencyEnabled())
         {
-            _acrylicController = new DesktopAcrylicController();
-
-            _configuration = new SystemBackdropConfiguration();
-
-            // Force active backdrop state permanently so the window never goes solid gray on deactivation
-            _configuration.IsInputActive = true;
-            // PASS 34: pin the glass theme to Dark so the tint is the deterministic
-            // dark acrylic regardless of the user's system light/dark mode (the
-            // Halo content is dark-themed and would clash with a light wash).
-            _configuration.Theme = SystemBackdropTheme.Dark;
-
-            // PASS 38 (GOAL 3): translucent dark glass — the wallpaper's
-            // luminance shows through the tint (LuminosityOpacity) while the
-            // dark tint (TintOpacity) keeps the Halo content readable on any
-            // wallpaper. Tune these two floats only if the glass reads too
-            // light/dark on the user's desktop.
-            // PASS 9 (pill transparency): lowered the window tint so the pill
-            // (and dashboard) bleed the wallpaper — black 0.35 tint + 0.12
-            // luminosity. Iterated from 0.15/0.55 (solid slab) → 0.08/0.35
-            // (bleeding, still blackish) → 0.10/0.25 (still too much wallpaper
-            // bleed, unreadable) → 0.35/0.12 (user-feedback dark, readable).
-            _acrylicController.TintColor = Windows.UI.Color.FromArgb(255, 0, 0, 0);
-            _acrylicController.TintOpacity = 0.35f;
-            _acrylicController.LuminosityOpacity = 0.12f;
-
-            var supportsSystemBackdrop = this.As<ICompositionSupportsSystemBackdrop>();
-            _acrylicController.AddSystemBackdropTarget(supportsSystemBackdrop);
-            _acrylicController.SetSystemBackdropConfiguration(_configuration);
-            // The container (DashboardBorder) gets its own dark translucent fill so
-            // the wallpaper bleed behind/between the cards is tamed. The cards keep
-            // their own CardTint on top, so the container is the layer that must be
-            // dark enough to keep the expanded dashboard readable. The compact pill
-            // stays pure acrylic (wallpaper-bleeding) — it has no cards on top.
-            PillBorder.Background = null;
-            DashboardBorder.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x80, 0, 0, 0)); // 50% black
-            Helpers.Logger.Info("[WINDOW] Acrylic: window-level DesktopAcrylicController (PASS 38 default — region-clipped glass under WS_EX_LAYERED, dark translucent). Container = 50% black fill for readability; pill = pure acrylic.");
+            _transparencyState = HaloTransparencyState.SystemTransparencyDisabled;
+            Helpers.Logger.Info("[WINDOW] Acrylic: Windows 'Transparency effects' OFF — intentional in-app fallback surface (controller not created).");
+            ApplyShapedFallback();
             return;
         }
 
+        // STEP 5 (V1.1) capability gate: API absent (old GPU, generic driver,
+        // VM/RDP session). Same intentional fallback; single decision, no retry.
+        if (!DesktopAcrylicController.IsSupported())
+        {
+            _transparencyState = HaloTransparencyState.Unsupported;
+            Helpers.Logger.Info("[WINDOW] Acrylic: DesktopAcrylicController.IsSupported=false — intentional in-app fallback surface (controller not created).");
+            ApplyShapedFallback();
+            return;
+        }
+
+        if (wantWindowBackdrop)
+        {
+            // STEP 5 (V1.1): init wrapped — a throw here previously escaped the
+            // ctor (startup crash) or left Transparent surfaces behind. Any
+            // failure disposes partials, applies the fallback ONCE, marks Failed
+            // and continues normal operation. No retries anywhere.
+            DesktopAcrylicController? controller = null;
+            SystemBackdropConfiguration? configuration = null;
+            try
+            {
+                controller = new DesktopAcrylicController();
+
+                configuration = new SystemBackdropConfiguration();
+
+                // Force active backdrop state permanently so the window never goes solid gray on deactivation
+                configuration.IsInputActive = true;
+                // PASS 34: pin the glass theme to Dark so the tint is the deterministic
+                // dark acrylic regardless of the user's system light/dark mode (the
+                // Halo content is dark-themed and would clash with a light wash).
+                configuration.Theme = SystemBackdropTheme.Dark;
+
+                // PASS 38 (GOAL 3): translucent dark glass — the wallpaper's
+                // luminance shows through the tint (LuminosityOpacity) while the
+                // dark tint (TintOpacity) keeps the Halo content readable on any
+                // wallpaper. Tune these two floats only if the glass reads too
+                // light/dark on the user's desktop.
+                // PASS 9 (pill transparency): lowered the window tint so the pill
+                // (and dashboard) bleed the wallpaper — black 0.35 tint + 0.12
+                // luminosity. Iterated from 0.15/0.55 (solid slab) → 0.08/0.35
+                // (bleeding, still blackish) → 0.10/0.25 (still too much wallpaper
+                // bleed, unreadable) → 0.35/0.12 (user-feedback dark, readable).
+                controller.TintColor = Windows.UI.Color.FromArgb(255, 0, 0, 0);
+                controller.TintOpacity = 0.35f;
+                controller.LuminosityOpacity = 0.12f;
+
+                var supportsSystemBackdrop = this.As<ICompositionSupportsSystemBackdrop>();
+                controller.AddSystemBackdropTarget(supportsSystemBackdrop);
+                controller.SetSystemBackdropConfiguration(configuration);
+
+                _acrylicController = controller;
+                _configuration = configuration;
+                _transparencyState = HaloTransparencyState.Applied;
+
+                // The container (DashboardBorder) gets its own dark translucent fill so
+                // the wallpaper bleed behind/between the cards is tamed. The cards keep
+                // their own CardTint on top, so the container is the layer that must be
+                // dark enough to keep the expanded dashboard readable. The compact pill
+                // stays pure acrylic (wallpaper-bleeding) — it has no cards on top.
+                PillBorder.Background = null;
+                DashboardBorder.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x80, 0, 0, 0)); // 50% black
+                Helpers.Logger.Info("[WINDOW] Acrylic: APPLIED — window-level DesktopAcrylicController (region-clipped glass under WS_EX_LAYERED, dark translucent). Container = 50% black fill for readability; pill = pure acrylic.");
+                return;
+            }
+            catch (Exception ex)
+            {
+                Helpers.Logger.Error("[WINDOW] Acrylic initialization FAILED — applying the intentional fallback surface (single attempt; will not retry).", ex);
+                try { controller?.Dispose(); } catch { }
+                _acrylicController = null;
+                _configuration = null;
+                _transparencyState = HaloTransparencyState.Failed;
+                ApplyShapedFallback();
+                return;
+            }
+        }
+
+        // Deliberate no-backdrop modes (A/B flags, diagnostic pixel isolation).
+        ApplyShapedFallback();
+    }
+
+    /// <summary>
+    /// STEP 5 (V1.1): the intentional in-app fallback surface — same tints as
+    /// the system backdrop (black 0.35 / luminosity 0.12), geometrically
+    /// confined to the visible Halo shapes. Used when acrylic is unsupported,
+    /// disabled by policy, fails to initialize, or is removed by the system.
+    /// </summary>
+    private void ApplyShapedFallback()
+    {
         // PASS 37 shaped in-app translucent acrylic on the pill and dashboard
-        // borders ONLY (A/B via HALO_P37_SHAPED=1, and the fallback when the
-        // window-level backdrop is unsupported). The brush is geometrically
-        // confined to the visible Halo shapes so it can NEVER render a
-        // full-envelope frost; note it reads more solid than the system
-        // backdrop because there is nothing behind it to blur inside the
-        // layered window.
+        // borders ONLY — it can NEVER render a full-envelope frost; note it
+        // reads more solid than the system backdrop because there is nothing
+        // behind it to blur inside the layered window.
         // PASS 9 (pill transparency): fallback brush follows the same intent
         // as the window-level backdrop — black @ 0.35, matching the lowered
         // global tint.
@@ -365,7 +433,25 @@ public sealed partial class MainWindow : Window
         };
         PillBorder.Background = shaped;
         DashboardBorder.Background = shaped;
-        Helpers.Logger.Info("[WINDOW] Acrylic: shaped in-app translucent tint on pill/dashboard (A/B HALO_P37_SHAPED — no window-level backdrop).");
+    }
+
+    /// <summary>
+    /// STEP 5 (V1.1): single-shot probe of the user's system-wide
+    /// "Transparency effects" setting. Unreadable registry is treated as ON —
+    /// the capability/try-catch gates still guard that path.
+    /// </summary>
+    private static bool IsSystemTransparencyEnabled()
+    {
+        try
+        {
+            return (int?)Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "EnableTransparency", 1) != 0;
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     // ── Stable-window visual driver ────────────────────────────────────────
