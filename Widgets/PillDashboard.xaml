@@ -509,17 +509,22 @@
                     HorizontalAlignment="Left">
                 <Grid x:Name="CardStrip"
                       ColumnDefinitions="Auto,Auto,Auto,Auto"
-                      HorizontalAlignment="Center">
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Center">
 
-                    <cards:WeatherPillCard x:Name="WeatherCard" Grid.Column="0"/>
+                    <cards:WeatherPillCard x:Name="WeatherCard" Grid.Column="0"
+                                           VerticalAlignment="Center"/>
                     <cards:MusicPillCard x:Name="MusicCard" Grid.Column="1"
-                                        Visibility="Collapsed"/>
+                                         VerticalAlignment="Center"
+                                         Visibility="Collapsed"/>
                     <cards:FileShelfPillCard x:Name="ShelfCard" Grid.Column="2"
+                                             VerticalAlignment="Center"
+                                             Visibility="Collapsed"
+                                             Margin="5,0,0,0"/>
+                    <cards:PomodoroPillCard x:Name="PomoCard" Grid.Column="3"
+                                            VerticalAlignment="Center"
                                             Visibility="Collapsed"
                                             Margin="5,0,0,0"/>
-                    <cards:PomodoroPillCard x:Name="PomoCard" Grid.Column="3"
-                                           Visibility="Collapsed"
-                                           Margin="5,0,0,0"/>
                 </Grid>
             </Border>
 

@@ -132,17 +132,21 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// PASS 16: the compact acrylic pill surface is 2 DIP shorter than the strip
-    /// so the taskbar's top border line stays visible above the pill (the strip
-    /// region itself stays full-height — only the painted surface shrinks).
+    /// PASS 18 + vertical centering: the pill CONTAINER (PillBorder) spans the
+    /// full 48 DIP strip; the visible shell is 42 DIP tall (user-specified),
+    /// vertically centered in the strip — 3 DIP inset above and below.
     /// </summary>
-    private double StripPillHeightDip => Math.Max(_stripHeightDip - 2, 1);
+    private double StripPillHeightDip => 48;
+    private double PillShellHeightDip => 42;
+    private double PillShellTopInsetDip => 3;
 
     /// <summary>
     /// PASS 16: sets the pill's painted acrylic surface for the current stage.
-    /// In the compact strip it is 2 DIP shorter (StripPillHeightDip); while a
-    /// popup/drop-zone is open the surface fills the exposed band so the acrylic
-    /// never leaves a gap behind the popup content.
+    /// The container stays at the FULL strip height (StripPillHeightDip) in the
+    /// compact stage — the visible shell centering comes from CardStripBorder's
+    /// inset, and the window region already clips everything outside the shell,
+    /// so a full-height surface leaves no visible acrylic gap. While a
+    /// popup/drop-zone is open the surface follows the exposed band.
     /// </summary>
     private void SetPillHeightForRegion(double regionHeight)
     {
@@ -396,6 +400,17 @@ public sealed partial class MainWindow : Window
         DashboardBorder.Height = HaloGeometry.DashboardHeightDip;
         DashboardBorder.VerticalAlignment = VerticalAlignment.Top;
 
+        // PASS F (Step 4.1): stop WinUI 3's content-driven HWND auto-resize from
+        // shrinking the window to the compact pill's DesiredSize (132x46) when
+        // collapsed — at 100% (rasterization scale 1.0) that left the pill as a
+        // tiny window hanging ~12px off the screen bottom ("pill moved bit down").
+        // Use Min* (not explicit Width/Height): the envelope DIP size is
+        // scale-invariant (623x691) so the content never reports below it, but the
+        // window can still grow to its true envelope (779x864 physical at 125%)
+        // instead of being clamped to the initial physical size.
+        RootGrid.MinWidth = _windowWidthDip;
+        RootGrid.MinHeight = _dashboardHeightDip + _stripHeightDip;
+
         _pillTranslate = new TranslateTransform();
         PillBorder.RenderTransform = _pillTranslate;
 
@@ -490,6 +505,26 @@ public sealed partial class MainWindow : Window
     private static extern uint GetDpiForWindow(IntPtr hwnd);
 
     /// <summary>
+    /// Step 4.1: the scale the XAML content is ACTUALLY rasterized at. Live
+    /// GetDpiForWindow/96.0 lags the applied window size during a deferred scale
+    /// change (the user flips 125%→100%, the region is re-computed from DPI 96
+    /// while the HWND is still the old 779x864 envelope for up to ~20s), which
+    /// placed the pill region ~160px too high — "pill not in place / empty black
+    /// pill". XamlRoot.RasterizationScale is the compositor's source of truth for
+    /// the current frame, so the region always reveals exactly where the pill is.
+    /// </summary>
+    private double CurrentScale
+    {
+        get
+        {
+            if (Content?.XamlRoot is { } root && root.RasterizationScale > 0)
+                return root.RasterizationScale;
+            IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            return GetDpiForWindow(hwnd) / 96.0;
+        }
+    }
+
+    /// <summary>
     /// Applies the COMPACT region to the pre-sized HWND before the window's
     /// first present (called right before Window.Activate), so the very first
     /// frame is already pill-limited — no default-styled opaque flash. The
@@ -503,16 +538,17 @@ public sealed partial class MainWindow : Window
         _compactPillW = Math.Max(App.WindowService.ResolveProfileSize(WindowProfile.Collapsed).Width, 1);
         // PASS 29: the pill border is content-sized (no Height); its painted acrylic
         // surface must fill the region or the unpainted window surface shows as a
-        // black band. PASS 16: 2 DIP shorter than the strip so the taskbar's top
+        // black band. PASS 18: 4 DIP shorter than the strip so the taskbar's top
         // border line stays visible. Pin it for the very first present.
         SetPillHeight(StripPillHeightDip);
         IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        double s = GetDpiForWindow(hwnd) / 96.0;
+        double s = CurrentScale;
         // Compact first frame is the pill — pill radius (24), unchanged by PASS 1.
         int rad = (int)Math.Round(HaloGeometry.PillRadiusDip * s);
-        int y0 = (int)Math.Round(_dashboardHeightDip * s);
+        // Vertically centered shell: top = strip top + inset, bottom = + shell height.
+        int y0 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip) * s);
         int x1 = (int)Math.Round(_compactPillW * s);
-        int y1 = (int)Math.Round((_dashboardHeightDip + _stripHeightDip) * s);
+        int y1 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip + PillShellHeightDip) * s);
         _regX0 = 0; _regY0 = y0; _regW = x1; _regH = y1 - y0; _regValid = true;
         _appliedRegX0 = 0; _appliedRegY0 = y0; _appliedRegW = x1; _appliedRegH = y1 - y0; _appliedRegRad = rad;
         _appliedRegAny = true;
@@ -526,7 +562,7 @@ public sealed partial class MainWindow : Window
     {
         if (_revealClip == null) return;
         IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        double s = GetDpiForWindow(hwnd) / 96.0;
+        double s = CurrentScale;
 
         // Region rect (window-client DIPs) depends on the current state:
         //  - collapsed settle → the compact pill rect at its home position,
@@ -542,12 +578,11 @@ public sealed partial class MainWindow : Window
         double x0 = 0, y0, w, h;
         if (_settledCollapsed)
         {
-            // PASS 16: the compact region is 2 DIP shorter than the strip,
-            // BOTTOM-anchored (y0 + 2) so the gap sits at the TOP — the taskbar's
-            // top border line stays visible above the black pill and the pill
-            // stays flush with the taskbar bottom (the window-level acrylic is
-            // region-clipped, so the region IS the visible pill surface).
-            y0 = _dashboardHeightDip + 2; w = _compactPillW; h = Math.Max(_stripHeightDip - 2, 1);
+            // Vertically centered: the region covers exactly the visible shell —
+            // PillShellHeightDip tall, inset PillShellTopInsetDip from the strip
+            // top (equal 3 DIP gaps above and below; no clipped rim).
+            y0 = _dashboardHeightDip + PillShellTopInsetDip;
+            w = _compactPillW; h = PillShellHeightDip;
         }
         else if (_settledExpanded)
         {
@@ -562,7 +597,8 @@ public sealed partial class MainWindow : Window
         }
         else if (_settledPopup)
         {
-            // Settled popup: pill-width × popup height at the window bottom.
+            // Settled popup: pill-width × popup height, bottom-anchored at the
+            // window bottom (same anchor as the collapsed shell).
             y0 = _dashboardHeightDip + _stripHeightDip - _popupHeightDip;
             w = _compactPillW;
             h = _popupHeightDip;
@@ -625,6 +661,23 @@ public sealed partial class MainWindow : Window
         // PASS 53: mirror the live region onto the invisible drop-target overlay
         // so the pill shape is always exactly the native drop target.
         App.WindowService.UpdateDropOverlay(_regX0, _regY0, _regW, _regH, _settledCollapsed);
+    }
+
+    /// <summary>
+    /// Step 4 (DPI/display-change): re-pins the pill/strip metrics to the
+    /// possibly-changed taskbar thickness and re-applies the current region at
+    /// the live DPI. Called by WindowService after it has resized and re-anchored
+    /// the HWND envelope. Only invoked at a quiescent point (no animation, slide
+    /// at rest) so the settled visual matches the new DPI exactly.
+    /// </summary>
+    public void OnDisplayMetricsChanged()
+    {
+        _stripHeightDip = App.WindowService.TaskbarHeightDips;
+        _compactPillW = Math.Max(App.WindowService.ResolveProfileSize(WindowProfile.Collapsed).Width, 1);
+        _pillBottomDip = _dashboardHeightDip + _stripHeightDip;
+        SetPillHeight(StripPillHeightDip);
+        ApplyStableRegion();
+        Helpers.Logger.Info($"[WINDOW] OnDisplayMetricsChanged: strip={_stripHeightDip:F0} pillW={_compactPillW:F0} region=({_regX0},{_regY0},{_regW}x{_regH}).");
     }
 
     /// <summary>
@@ -1183,13 +1236,13 @@ public sealed partial class MainWindow : Window
         IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         POINT origin = new POINT { X = 0, Y = 0 };
         if (!ClientToScreen(hwnd, ref origin)) return null;
-        double s = GetDpiForWindow(hwnd) / 96.0;
+        double s = CurrentScale;
         int px = (int)Math.Round(_compactPillW * s);
-        // PASS 16: match the shrunk, bottom-anchored compact region — the pill
-        // rect spans strip_top + 2 .. strip_bottom (2 DIP gap at the top, flush
-        // at the bottom) so the OLE drop-target acceptance equals the visible pill.
-        int py0 = (int)Math.Round((_dashboardHeightDip + 2) * s);
-        int py1 = (int)Math.Round((_dashboardHeightDip + _stripHeightDip) * s);
+        // PASS 16: match the compact region — the pill rect spans exactly the
+        // visible shell (strip top + inset .. + shell height) so the OLE
+        // drop-target acceptance equals the visible pill.
+        int py0 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip) * s);
+        int py1 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip + PillShellHeightDip) * s);
         return (origin.X, origin.Y + py0, px, py1 - py0);
     }
 
@@ -1219,7 +1272,7 @@ public sealed partial class MainWindow : Window
         if (!GetWindowRect(hwnd, out RECT wr)) return "windowRect=n/a";
         POINT origin = new POINT { X = 0, Y = 0 };
         if (!ClientToScreen(hwnd, ref origin)) { origin.X = wr.Left; origin.Y = wr.Top; }
-        double s = GetDpiForWindow(hwnd) / 96.0;
+        double s = CurrentScale;
         var pt = new POINT { X = screenX, Y = screenY };
 
         // LIVE native region — the actual SetWindowRgn state, not bookkeeping.
@@ -1338,12 +1391,14 @@ public sealed partial class MainWindow : Window
         bool insideHalo = _regValid && PointInRegion(pt, origin);
 
         // Compact-pill screen rect (home strip slot): x spans 0..pillW,
-        // y spans dashboardHeightDip..+stripHeightDip, in client px scaled by
-        // DPI — mirrors ApplyStableRegion's collapsed branch.
-        double s = GetDpiForWindow(hwnd) / 96.0;
+        // Compact-pill screen rect (home strip slot): x spans 0..pillW,
+        // y spans the vertically centered shell (strip top + inset .. + shell
+        // height), in client px scaled by DPI — mirrors ApplyStableRegion's
+        // collapsed branch.
+        double s = CurrentScale;
         int px = (int)Math.Round(_compactPillW * s);
-        int py0 = (int)Math.Round(_dashboardHeightDip * s);
-        int py1 = (int)Math.Round((_dashboardHeightDip + _stripHeightDip) * s);
+        int py0 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip) * s);
+        int py1 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip + PillShellHeightDip) * s);
         bool insidePill = pt.X >= origin.X && pt.X <= origin.X + px
             && pt.Y >= origin.Y + py0 && pt.Y <= origin.Y + py1;
 
@@ -1540,10 +1595,10 @@ public sealed partial class MainWindow : Window
             POINT origin = new POINT { X = 0, Y = 0 };
             if (!ClientToScreen(hwnd, ref origin)) { origin.X = wr.Left; origin.Y = wr.Top; }
 
-            double s = GetDpiForWindow(hwnd) / 96.0;
+            double s = CurrentScale;
             int pillW = (int)Math.Round(_compactPillW * s);
-            int pillY0 = (int)Math.Round(_dashboardHeightDip * s);
-            int pillY1 = (int)Math.Round((_dashboardHeightDip + _stripHeightDip) * s);
+            int pillY0 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip) * s);
+            int pillY1 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip + PillShellHeightDip) * s);
             int pillX0 = origin.X;
             int pillX1 = origin.X + pillW;
             int pillCY = origin.Y + (pillY0 + pillY1) / 2;
@@ -1693,10 +1748,10 @@ public sealed partial class MainWindow : Window
             POINT origin = new POINT { X = 0, Y = 0 };
             if (!ClientToScreen(hwnd, ref origin)) { origin.X = wr.Left; origin.Y = wr.Top; }
 
-            double s = GetDpiForWindow(hwnd) / 96.0;
+            double s = CurrentScale;
             int pillW = (int)Math.Round(_compactPillW * s);
-            int pillY0 = (int)Math.Round(_dashboardHeightDip * s);
-            int pillY1 = (int)Math.Round((_dashboardHeightDip + _stripHeightDip) * s);
+            int pillY0 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip) * s);
+            int pillY1 = (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip + PillShellHeightDip) * s);
             int pillX0 = origin.X, pillX1 = origin.X + pillW;
             int pillCY = origin.Y + (pillY0 + pillY1) / 2;
             int pillCX = origin.X + pillW / 2;
@@ -1864,7 +1919,7 @@ public sealed partial class MainWindow : Window
         int regX1 = _regValid ? regX0 + _regW : -1;
         int regY1 = _regValid ? regY0 + _regH : -1;
 
-        double s = GetDpiForWindow(hwnd) / 96.0;
+        double s = CurrentScale;
         int pillW = (int)Math.Round(_compactPillW * s);
         int pillY0 = (int)Math.Round(_dashboardHeightDip * s);
         int pillY1 = (int)Math.Round((_dashboardHeightDip + _stripHeightDip) * s);
@@ -2433,15 +2488,15 @@ public sealed partial class MainWindow : Window
 
             POINT origin = new POINT { X = 0, Y = 0 };
             if (!ClientToScreen(hwnd, ref origin)) { origin.X = wr.Left; origin.Y = wr.Top; }
-            double s = GetDpiForWindow(hwnd) / 96.0;
+            double s = CurrentScale;
 
             // Visible shape — compact = pill strip. The SetWindowRgn region IS
             // this box, so it is the exact clip the diagnostic surface follows.
             int pillW = (int)Math.Round(_compactPillW * s);
             int pillX0 = origin.X;
             int pillX1 = origin.X + pillW;
-            int pillY0 = origin.Y + (int)Math.Round(_dashboardHeightDip * s);
-            int pillY1 = origin.Y + (int)Math.Round((_dashboardHeightDip + _stripHeightDip) * s);
+            int pillY0 = origin.Y + (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip) * s);
+            int pillY1 = origin.Y + (int)Math.Round((_dashboardHeightDip + PillShellTopInsetDip + PillShellHeightDip) * s);
             int pillCX = origin.X + pillW / 2;
             int pillCY = (pillY0 + pillY1) / 2;
 
@@ -2657,7 +2712,7 @@ public sealed partial class MainWindow : Window
     {
         if (!_regValid) return "noreg";
         if (_clipTop < _dashboardHeightDip - 0.5) return "expanded";
-        double s = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
+        double s = CurrentScale;
         bool popup = _regH > _stripHeightDip * s + 1;
         return popup ? "popup" : "compact";
     }

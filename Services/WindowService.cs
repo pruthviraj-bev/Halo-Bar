@@ -119,6 +119,15 @@ public class WindowService
 
     private DispatcherQueueTimer? _zOrderTimer;
     private DispatcherQueueTimer? _dragRouteTimer;
+    // Step 4: tick counter gating the display-change probe on the z-order guard
+    // (~900 ms cadence — cheap safety net for topology changes that don't move
+    // the window; AppWindow.Changed catches DPI changes immediately).
+    private int _displayProbeTick;
+
+    // Step 4.1 diagnostic: consecutive deferrals without an apply (a stuck
+    // deferral means a detected change never gets applied — the exact failure
+    // mode this step exists to find).
+    private int _deferralStallCount;
 
     private WinEventDelegate? _winEventDelegate;
     private IntPtr _hWinEventHook = IntPtr.Zero;
@@ -211,6 +220,28 @@ public class WindowService
     // Last geometry handed to the OS — used to log only real moves, keeping the
     // [MOVE] instrumentation quiet while unchanged frames are re-applied.
     private RectInt32 _lastApplied;
+
+    // Step 4.1: the intended fixed envelope (DIP geometry × live scale) written
+    // ONLY by InitializeWindow / ExecuteDisplayRefresh. The slide thread and the
+    // at-rest re-anchor update _lastApplied from live GetWindowRect reads, so a
+    // WinUI-resized HWND could otherwise "adopt" the corrupted size into the
+    // drift comparison; this immutable target is the source of truth instead.
+    private RectInt32 _intendedEnvelope;
+
+    // Step 4 (DPI/display-change) coordination. Set when a real display change
+    // is detected (DisplayArea bounds/scale diff via the cheap probe, or the
+    // AppWindow_Changed scale/DisplayArea diff) while a size animation or the
+    // auto-hide slide is mid-flight; the refresh then runs at the next quiescent
+    // point (animation settle or slide at-rest) so the envelope resize never
+    // fights the tween or the slide thread and the settled frame always uses the
+    // current DPI.
+    // Written on the UI thread, read by the slide thread (at-rest hook).
+    private volatile bool _refreshPending;
+    // Re-entrancy guard for the detection → refresh funnel: a burst of events
+    // from one OS display change coalesces into a single refresh.
+    private bool _refreshInProgress;
+    // True once the window closes — suppresses any late deferred refresh.
+    private bool _closed;
 
     // Pass 13 diagnostic: HALO_P13_YOFFSET (DIPs) × scale = physical pixels
     // added to the final Y inside ApplyGeometry only. The whole existing motion
@@ -461,6 +492,11 @@ public class WindowService
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
+    [DllImport("shcore.dll", SetLastError = true)]
+    private static extern int GetDpiForMonitor(IntPtr hMonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    private const int MDT_EFFECTIVE_DPI = 0;
+
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
 
@@ -599,6 +635,7 @@ public class WindowService
         // never fires; ApplyGeometry also guards against it defensively.
         _window.Closed += (_, _) =>
         {
+            _closed = true;
             StopAnimations();
             StopSlideThread();
             _zOrderTimer?.Stop();
@@ -628,23 +665,203 @@ public class WindowService
 
     private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
     {
-        if ((args.DidPositionChange || args.DidSizeChange) && !_isAnimating)
+        if (!(args.DidPositionChange || args.DidSizeChange)) return;
+
+        // The auto-hide slide moves the window every 16 ms, so position/size
+        // events fire ~60/s. Only a real display change passes the cheap checks
+        // below (GetDpiForWindow + DisplayArea bounds — no SHAppBarMessage):
+        // SHAppBarMessage (ComputeTaskbarHeightDips) must NEVER run per move —
+        // its unbounded SendMessage to the shell starved the slide tick and
+        // produced the 0xC000027B hang. The full refresh is coalesced anyway.
+        if (DisplayGeometryChanged())
+            RefreshDisplayGeometry("AppWindow.Changed");
+
+        // Step 4.1: WinUI 3 can auto-resize the HWND to the XAML content's DIP
+        // size using a rasterization scale of 1.0 even on a 120-DPI monitor
+        // (reproduced: fixed envelope 779x864 silently became 623x691 = exactly
+        // 96/120). GetScaleFactor() still returns 1.25 afterwards, so the scale
+        // probe never fires and the drift is invisible until the pill/region
+        // lands at the wrong physical position. A pure size change with an
+        // intact scale is that drift — re-assert the fixed envelope immediately.
+        if (args.DidSizeChange)
+            ReassertEnvelopeIfDrifted("AppWindow.Changed");
+    }
+
+    /// <summary>
+    /// Step 4.1: if the HWND size no longer matches the intended fixed envelope,
+    /// WinUI resized it (DIP-content auto-size at rasterization scale 1.0).
+    /// Re-assert MoveAndResize so the envelope stays physical-size-correct.
+    /// Runs only on actual size changes (rare) — never per slide move.
+    /// </summary>
+    private void ReassertEnvelopeIfDrifted(string reason)
+    {
+        if (_closed || _refreshInProgress) return;
+        if (_intendedEnvelope.Width < 1 || _intendedEnvelope.Height < 1) return;
+        if (!GetWindowRect(_hwnd, out RECT rc)) return;
+        if (rc.Right - rc.Left == _intendedEnvelope.Width
+            && rc.Bottom - rc.Top == _intendedEnvelope.Height)
+            return;
+
+        Logger.Info($"[DPI-STATE] sizeDrift ({reason}) hwnd=({rc.Left},{rc.Top},{rc.Right - rc.Left}x{rc.Bottom - rc.Top}) " +
+                    $"intended=({_intendedEnvelope.X},{_intendedEnvelope.Y},{_intendedEnvelope.Width}x{_intendedEnvelope.Height}) — re-asserting envelope.");
+        _lastApplied = _intendedEnvelope;
+        _appWindow.MoveAndResize(_intendedEnvelope);
+        if (GetWindowRect(_hwnd, out RECT after))
+            Logger.Info($"[DPI-STATE] sizeDrift corrected hwnd=({after.Left},{after.Top},{after.Right - after.Left}x{after.Bottom - after.Top}).");
+    }
+
+    /// <summary>
+    /// Cheap display-change probe (no SHAppBarMessage): true when the window's
+    /// DPI scale or the geometry of the display it lives on differs from the
+    /// cached values. Compares bounds, NOT reference identity — WinAppSDK
+    /// returns a fresh DisplayArea instance per call, but the same display has
+    /// stable OuterBounds/WorkArea, so the probe is a true no-op at rest and
+    /// fires on monitor connect/disconnect, resolution and primary changes even
+    /// when the scale is unchanged.
+    /// </summary>
+    private bool DisplayGeometryChanged()
+    {
+        double newScale = GetScaleFactor();
+        var newDa = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+        return newScale != _cachedScale
+            || !newDa.OuterBounds.Equals(_cachedDisplayArea.OuterBounds)
+            || !newDa.WorkArea.Equals(_cachedDisplayArea.WorkArea);
+    }
+
+    // ── DPI / display-change refresh (Step 4) ──────────────────────────────
+
+    /// <summary>
+    /// Funnel for every real display change (DPI scale, resolution, monitor
+    /// connect/disconnect, primary change). Records the change and applies it
+    /// immediately when the window is quiescent (no size animation, slide at
+    /// rest); otherwise defers via <see cref="_refreshPending"/> until the next
+    /// quiescent point (animation settle or slide at-rest), so the envelope
+    /// resize never fights the tween or the slide thread and the settled frame
+    /// always uses the current DPI.
+    /// </summary>
+    private void RefreshDisplayGeometry(string reason)
+    {
+        if (_closed || _refreshInProgress) return;
+        _refreshInProgress = true;
+        try
         {
             double newScale = GetScaleFactor();
             if (newScale != _cachedScale)
-            {
-                // DPI/display changed — refresh the cached geometry and re-derive
-                // the taskbar height. Guarded so SHAppBarMessage (ComputeTaskbar-
-                // HeightDips) never runs per window move: the auto-hide slide
-                // moves the window every 16 ms, and a synchronous AppBar query
-                // per move starves the slide tick (the 0xC000027B hang pattern).
+                Logger.Info($"[DISPLAY] scale change {_cachedScale:F3} → {newScale:F3} ({reason}).");
+
+            // Quiesce the probe immediately: record the detected values NOW so a
+            // deferred apply doesn't re-detect the same change on every watchdog
+            // tick (the pre-fix behavior logged a "scale change" line ~60×/min
+            // and re-entered the deferral path forever). ExecuteDisplayRefresh
+            // re-reads the live values at execution time, so recording here
+            // never makes the applied result stale.
+            if (newScale != _cachedScale)
                 _cachedScale = newScale;
-                _cachedDisplayArea = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
-                _compactLayout.Scale = _cachedScale;
-                _taskbarHeightDips = ComputeTaskbarHeightDips();
-                UpdateSlideAnchors();   // slide thread reads volatile snapshots, never the structs
+            var daNow = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+            if (!daNow.OuterBounds.Equals(_cachedDisplayArea.OuterBounds)
+                || !daNow.WorkArea.Equals(_cachedDisplayArea.WorkArea))
+                _cachedDisplayArea = daNow;
+
+            if (_isAnimating || _slideOffsetPx != 0)
+            {
+                bool wasPending = _refreshPending;
+                _refreshPending = true;
+                _deferralStallCount++;
+                if (!wasPending || _deferralStallCount % 30 == 0)
+                {
+                    string hwndRect = "n/a";
+                    if (GetWindowRect(_hwnd, out RECT dbgRect))
+                        hwndRect = $"({dbgRect.Left},{dbgRect.Top},{dbgRect.Right - dbgRect.Left}x{dbgRect.Bottom - dbgRect.Top})";
+                    Logger.Info($"[DPI-STATE] deferred#{_deferralStallCount} ({reason}) animating={_isAnimating} slideOffset={_slideOffsetPx}px " +
+                                $"cachedScale={_cachedScale:F3} liveScale={newScale:F3} hwndRect={hwndRect}");
+                }
+                // Safety net: if the window is NOT animating, a stuck slide
+                // offset must never block a detected display change forever.
+                // The slide thread only tracks the taskbar's on-screen size; if
+                // it is wedged, the apply below resets the slide base/offset and
+                // re-anchors the window to the correct display geometry.
+                if (!_isAnimating && _deferralStallCount >= 10)
+                {
+                    Logger.Info($"[DPI-STATE] FORCE-APPLY after {_deferralStallCount} deferrals — slide wedge suspected (slideOffset={_slideOffsetPx}px).");
+                    _deferralStallCount = 0;
+                    ExecuteDisplayRefresh(reason);
+                }
+                return;
             }
+            _deferralStallCount = 0;
+
+            ExecuteDisplayRefresh(reason);
         }
+        finally
+        {
+            _refreshInProgress = false;
+        }
+    }
+
+    /// <summary>
+    /// Applies a DPI/display change to the live geometry: scale, DisplayArea,
+    /// taskbar snapshot (edge/auto-hide/thickness), the fixed HWND envelope,
+    /// the slide base/anchors and the MainWindow region. Only runs when the
+    /// window is quiescent — never while an animation or the slide is moving.
+    /// </summary>
+    private void ExecuteDisplayRefresh(string reason)
+    {
+        if (_closed) return;
+
+        _cachedScale = GetScaleFactor();
+        _compactLayout.Scale = _cachedScale;
+        // Re-acquire the display the window lives on NOW — the cached one is
+        // stale when a monitor changed. Reference-equal to the pre-change value
+        // when nothing moved, so the display-probe quiesces.
+        _cachedDisplayArea = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+        _taskbarHeightDips = ComputeTaskbarHeightDips();
+        _p13OffsetPx = (int)Math.Round(MotionDiagnostics.PositionYOffsetDips * _cachedScale);
+
+        // Step 4.1 diagnostic: one compact snapshot per applied refresh.
+        if (GetWindowRect(_hwnd, out RECT preRect))
+        {
+            var d = _cachedDisplayArea;
+            Logger.Info($"[DPI] applied({reason}) scale={_cachedScale:F3} dpi={GetDpiForWindow(_hwnd)} " +
+                        $"outer=({d.OuterBounds.X},{d.OuterBounds.Y},{d.OuterBounds.Width}x{d.OuterBounds.Height}) " +
+                        $"work=({d.WorkArea.X},{d.WorkArea.Y},{d.WorkArea.Width}x{d.WorkArea.Height}) " +
+                        $"taskbarDips={_taskbarHeightDips} edge={_taskbarEdge} autoHide={_taskbarAutoHide} " +
+                        $"preRect=({preRect.Left},{preRect.Top},{preRect.Right - preRect.Left}x{preRect.Bottom - preRect.Top})");
+        }
+
+        // Re-size the fixed expanded envelope exactly like InitializeWindow so
+        // the HWND physical size matches the DIP geometry at the new DPI.
+        var expanded = ResolveProfileSize(WindowProfile.Expanded);
+        int expW = (int)Math.Round(expanded.Width * _cachedScale);
+        int expH = (int)Math.Round(expanded.Height * _cachedScale);
+        int lift = (int)Math.Round(_taskbarHeightDips * _cachedScale);
+        int winH = expH + lift;
+        var da = _cachedDisplayArea ?? DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+        int fx = da.WorkArea.X + (int)Math.Round(_compactLayout.HaloX * _cachedScale);
+        int fy = _taskbarEdge == TaskbarEdge.Top
+            ? da.WorkArea.Y
+            : da.OuterBounds.Y + da.OuterBounds.Height - winH;
+
+        // Set _lastApplied BEFORE MoveAndResize: AppWindow.Changed fires
+        // synchronously during the call, and ReassertEnvelopeIfDrifted must see
+        // the new intended rect (not the stale one) or it re-asserts the old size.
+        _lastApplied = new RectInt32(fx, fy, expW, winH);
+        _intendedEnvelope = _lastApplied;
+        _appWindow.MoveAndResize(_lastApplied);
+        _slideBaseLeftPx = fx;
+        _slideBaseTopPx = fy;
+        // We only execute at a quiescent point (slide at rest), so the window is
+        // at the new base and the slide offset starts clean at 0.
+        _slideOffsetPx = 0;
+        UpdateSlideAnchors();
+        ReassertDwmAttributes();
+
+        _refreshPending = false;
+        Logger.Info($"[DISPLAY] refresh applied ({reason}): scale={_cachedScale:F3} taskbarDips={_taskbarHeightDips} edge={_taskbarEdge} " +
+                    $"envelope=({fx},{fy},{expW}x{winH})");
+        if (GetWindowRect(_hwnd, out RECT postRect))
+            Logger.Info($"[DPI] postRect=({postRect.Left},{postRect.Top},{postRect.Right - postRect.Left}x{postRect.Bottom - postRect.Top})");
+
+        App.Window?.OnDisplayMetricsChanged();
     }
 
     // ── Initialization ─────────────────────────────────────────────────────
@@ -701,8 +918,12 @@ public class WindowService
             : da.OuterBounds.Y + da.OuterBounds.Height - winH;
         _currentWidthDip = ResolveProfileSize(WindowProfile.Collapsed).Width;
         _currentHeightDip = _taskbarHeightDips;
-        _appWindow.MoveAndResize(new RectInt32(fx, fy, expW, winH));
+        // Set _lastApplied BEFORE MoveAndResize: AppWindow.Changed fires
+        // synchronously during the call, and ReassertEnvelopeIfDrifted must see
+        // the new intended rect (not the stale default) or it re-asserts it.
         _lastApplied = new RectInt32(fx, fy, expW, winH);
+        _intendedEnvelope = _lastApplied;
+        _appWindow.MoveAndResize(_lastApplied);
         // Base anchor for the slide: the envelope's exact resting position. The
         // slide moves the window RELATIVELY (delta from the current rect), so if
         // anything shifts the window during a cycle the pill's base drifts — the
@@ -1839,7 +2060,31 @@ public class WindowService
         _zOrderTimer = dispatcherQueue.CreateTimer();
         _zOrderTimer.Interval = TimeSpan.FromMilliseconds(150);
         _zOrderTimer.IsRepeating = true;
-        _zOrderTimer.Tick += (_, _) => ForceAboveTaskbar();
+        // Step 4: the guard also probes for display changes (cheap — no
+        // SHAppBarMessage). Gated to every 6th tick (~900 ms) so the DIP/scale
+        // compare never fattens the 150 ms tick; the AppWindow.Changed scale
+        // diff catches DPI changes immediately and this is only the safety net
+        // for topology changes that don't move/resize the window (same-DPI
+        // resolution change, primary change, monitor disconnect).
+        _zOrderTimer.Tick += (_, _) =>
+        {
+            ForceAboveTaskbar();
+            // Step 4.1 backstop: WinUI 3 can resize the HWND to the XAML content's
+            // DIP size using a rasterization scale of 1.0 (a silent 0.8× shrink on
+            // a 120-DPI monitor). This does not always raise AppWindow.Changed, so
+            // re-assert the fixed envelope on the same cadence as the display probe.
+            ReassertEnvelopeIfDrifted("z-guard watchdog");
+            // Step 4.1: re-enter the deferral path while a refresh is pending.
+            // The probe quiesces as soon as the scale is committed, so without
+            // this the FORCE-APPLY threshold is never reached and a scale change
+            // stalls until an unrelated animation settles (observed: 20s at
+            // 10:39:42→10:40:02 in the user's 100% test). Re-entering here lets
+            // the stall counter accumulate and FORCE-APPLY fire in ~1.5s.
+            if (_refreshPending && !_isAnimating)
+                RefreshDisplayGeometry("z-guard pending retry");
+            if (++_displayProbeTick % 6 == 0 && DisplayGeometryChanged())
+                RefreshDisplayGeometry("z-guard watchdog");
+        };
         _zOrderTimer.Start();
         Logger.Info("Z-order guard timer started (150 ms).");
 
@@ -2044,9 +2289,19 @@ public class WindowService
             {
                 SetWindowPos(_hwnd, IntPtr.Zero, _slideBaseLeftPx, _slideBaseTopPx, 0, 0,
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                // Preserve the intended envelope size (never the live rect — see MoveWindowBy).
+                var intended = _intendedEnvelope;
                 _lastApplied = new RectInt32(_slideBaseLeftPx, _slideBaseTopPx,
-                    baseRect.Right - baseRect.Left, baseRect.Bottom - baseRect.Top);
+                    intended.Width, intended.Height);
                 Logger.Info($"[WINDOW] re-anchored to base ({_slideBaseLeftPx},{_slideBaseTopPx}).");
+            }
+            // Step 4: a deferred display-change refresh becomes safe now that the
+            // slide has returned to rest — run it on the UI thread exactly once
+            // (the flag is cleared here, before the enqueue).
+            if (_refreshPending)
+            {
+                _refreshPending = false;
+                _dispatcherQueue?.TryEnqueue(() => RefreshDisplayGeometry("deferred (slide at rest)"));
             }
         }
         if (!atRest && !_overlayHiddenForSlide)
@@ -2124,9 +2379,13 @@ public class WindowService
         if (_taskbarEdge is TaskbarEdge.Left or TaskbarEdge.Right) x += delta;
         else y += delta;
         SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        // Size comes from the same rect read (never _lastApplied, which the
-        // dispatcher may be writing concurrently) — no torn struct reads.
-        _lastApplied = new RectInt32(x, y, r.Right - r.Left, r.Bottom - r.Top);
+        // Keep the INTENDED envelope size, never the live rect: once WinUI 3
+        // auto-shrinks the HWND to the compact pill (132x46) the live size would
+        // poison _lastApplied/_intendedEnvelope and disable the drift re-assert.
+        // _intendedEnvelope is copied to a local first to avoid a torn read if
+        // ExecuteDisplayRefresh writes it on another thread mid-copy.
+        var intended = _intendedEnvelope;
+        _lastApplied = new RectInt32(x, y, intended.Width, intended.Height);
         return true;
     }
 
@@ -2431,6 +2690,8 @@ public class WindowService
             _isAnimating = false;
             Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering;
         }
+        if (_refreshPending)
+            RefreshDisplayGeometry("deferred (StopAnimations)");
     }
 
     /// <summary>
@@ -2736,6 +2997,8 @@ public class WindowService
             ApplyGeometry(finalPos.X, finalPos.Y, finalW, finalH, "Settle");
             _isAnimating = false;
             Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering;
+            if (_refreshPending)
+                RefreshDisplayGeometry("deferred (animation settled)");
             Logger.Info($"[PROFILE] Animation settled: frames={_profileFrameCount} applied={_profileAppliedCount} duration={now - _profileStartMs}ms");
             Logger.Info($"[MOTION-P8] GeometryAnimationCompleted durationMs={now - _profileStartMs} frames={_profileFrameCount} applied={_profileAppliedCount}");
             // Force the content choreography to its terminal state — the eased
@@ -2887,10 +3150,25 @@ public class WindowService
         }
 
         private double GetScaleFactor()
-    {
-        uint dpi = GetDpiForWindow(_hwnd);
-        return dpi / 96.0;
-    }
+        {
+            // Use the MONITOR's actual DPI, not the window's possibly-lagging
+            // rasterization scale. At a startup / scale-change the window's own
+            // DPI can momentarily read 96 (scale 1.0) while the monitor is
+            // already at 120 — that made every envelope computation land at
+            // scale 1.0 and pushed the pill "bit down" on 125%<->100%
+            // transitions (the HWND silently became the 100%-physical size).
+            // The monitor DPI is stable, so _intendedEnvelope is always correct
+            // and ReassertEnvelopeIfDrifted can bounce any WinUI auto-resize.
+            IntPtr mon = MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST);
+            if (mon != IntPtr.Zero
+                && GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, out uint dpiX, out uint dpiY) == 0
+                && dpiY > 0)
+            {
+                return dpiY / 96.0;
+            }
+            uint dpi = GetDpiForWindow(_hwnd);
+            return dpi / 96.0;
+        }
 
     /// <summary>
     /// Reads an optional env override for an animation duration (ms), clamped to

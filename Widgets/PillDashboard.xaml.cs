@@ -179,10 +179,9 @@ public sealed partial class PillDashboard : UserControl, IIslandWidget
     private void ApplyCardStripPillHeight()
     {
         if (CardStripBorder == null) return;
-        double taskbarHeight = Math.Max(App.WindowService.TaskbarHeightDips, 1);
-        // PASS 16: the main pill shell is 2 DIP shorter — taskbar − 4 (was − 2)
-        // so the taskbar's top border line stays visible above the pill.
-        CardStripBorder.Height = Math.Max(taskbarHeight - 4, 1);
+        // Pill shell height = 42 DIP (user-specified; the taskbar is 48 DIP, so
+        // this leaves a 6 DIP gap above the pill for the taskbar's top border line).
+        CardStripBorder.Height = 42;
 
         // PASS 16: the shell spans the FULL pill width (the same composition
         // sum the window region is sized to) so the black container equals the
@@ -191,22 +190,21 @@ public sealed partial class PillDashboard : UserControl, IIslandWidget
         // on the right (the capsule is content-sized ~288 vs the 320 budget).
         CardStripBorder.Width = ComputeTotalWidth();
 
-        // PASS 9 (final) + 2 DIP: content area height = taskbar − 12 DIP
-        //  outer pill  = taskbar − 4
-        //  inner       = outer − 4  (2 DIP padding each side)
-        //  content     = inner − 4  (2 DIP inner padding each side)
+        // Exact-fit vertical math (user-specified shell height 42):
+        //  outer pill  = 42
+        //  inner       = outer − 6  (3 DIP shell padding each side) → capsule
+        //  content     = inner − 4  (2 DIP capsule padding each side)
         // MusicPillCard scales its ContentGrid + album art to this, so the
-        // content fills the pill instead of measuring at its tiny desired size
-        // (the old StackPanel root cause).
-        double contentHeight = Math.Max(taskbarHeight - 12, 12);
+        // content fits the capsule exactly (no bottom spill) and the capsule
+        // fills the padded inner area with symmetric 3 DIP rims.
+        double contentHeight = Math.Max(42 - 6 - 4, 12);
         if (MusicCard != null)
             MusicCard.ContentAreaHeight = contentHeight;
 
         // PASS 10 (pomodoro ring card): square tile matching the MUSIC card's
-        // full capsule height — the inner capsule is taskbar − 10 (outer − 2×3
-        // padding), which is what the music card visually fills, so the ring
-        // card reads the same size as the music card.
-        double tileSize = Math.Max(taskbarHeight - 10, 24);
+        // full capsule height (the inner area above), so the ring card reads
+        // the same size as the music card.
+        double tileSize = Math.Max(42 - 6, 24);
         if (PomoCard != null)
             PomoCard.TileSize = tileSize;
     }
@@ -291,11 +289,18 @@ public sealed partial class PillDashboard : UserControl, IIslandWidget
     /// </summary>
     private double ComputeTotalWidth()
     {
+        // Hug-content widths (user-specified): every visible card contributes
+        // its MEASURED width when available, falling back to its CardWidth
+        // budget only before the first layout pass. The old budget-only sums
+        // (music 320 vs ~288 rendered) left dark slack inside the shell that
+        // made the centered strip look off; measuring keeps the shell exactly
+        // content + padding so centering is exact.
         double total = 0;
 
         if (MusicCard.Visibility == Visibility.Visible)
         {
-            total += CardGap + MusicCard.CardWidth;
+            double measured = Math.Max(MusicCard.ActualWidth, MusicCard.DesiredSize.Width);
+            total += CardGap + (measured > 1 ? measured : MusicCard.CardWidth);
         }
         else if (WeatherCard.Visibility == Visibility.Visible)
         {
@@ -304,10 +309,16 @@ public sealed partial class PillDashboard : UserControl, IIslandWidget
         }
 
         if (ShelfCard.Visibility == Visibility.Visible)
-            total += CardGap + ShelfCard.CardWidth;
+        {
+            double measured = Math.Max(ShelfCard.ActualWidth, ShelfCard.DesiredSize.Width);
+            total += CardGap + (measured > 1 ? measured : ShelfCard.CardWidth);
+        }
 
         if (PomoCard.Visibility == Visibility.Visible)
-            total += CardGap + PomoCard.CardWidth;
+        {
+            double measured = Math.Max(PomoCard.ActualWidth, PomoCard.DesiredSize.Width);
+            total += CardGap + (measured > 1 ? measured : PomoCard.CardWidth);
+        }
 
         // Outer shell padding (3 + 3).
         total += 6;
