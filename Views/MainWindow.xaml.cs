@@ -50,6 +50,9 @@ public sealed partial class MainWindow : Window
     // know its state and never repeatedly retry a known failure.
     private HaloTransparencyState _transparencyState = HaloTransparencyState.Fallback;
 
+    /// <summary>STEP 5 (V1.1): which transparency surface is live this run (diagnostics).</summary>
+    internal string TransparencyStateName => _transparencyState.ToString();
+
     private enum HaloTransparencyState
     {
         Fallback,                   // deliberate in-app surface (diag modes / A/B)
@@ -204,10 +207,126 @@ public sealed partial class MainWindow : Window
         // Closed detaches the DWM material cleanly.
         Closed += (_, _) =>
         {
+            // STEP 6.15: flush a still-running focus session as Interrupted so
+            // graceful exits never silently drop history.
+            try { Widgets.ExpandedDashboard.Current?.FlushLiveRunIfAny(); } catch { }
+
+            UnregisterFocusHotkey();
             _acrylicController?.Dispose();
             _acrylicController = null;
             _configuration = null;
         };
+    }
+
+    // ── STEP 6.5: global hotkey (Ctrl+Alt+F) — start/pause focus anywhere ──
+    // WinUI 3 has no HwndSource; a message-only window receives WM_HOTKEY
+    // through the UI thread's existing message pump instead.
+
+    private const int WM_HOTKEY = 0x0312;
+    private const int HOTKEY_ID_FOCUS = 0x4643;   // 'FC'
+    private const int MOD_ALT = 0x0001;
+    private const int MOD_CONTROL = 0x0002;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WNDCLASSW
+    {
+        public uint style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? lpszMenuName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpszClassName;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern ushort RegisterClassW(ref WNDCLASSW lpWndClass);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowExW(uint dwExStyle, string lpClassName, string lpWindowName,
+        uint dwStyle, int x, int y, int nWidth, int nHeight, IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DefWindowProcW(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    private IntPtr _hotkeyMsgWindow = IntPtr.Zero;
+    private bool _hotkeyWired;
+
+    /// <summary>Message-only window procedure: WM_HOTKEY → toggle focus run.</summary>
+    private IntPtr HotkeyMsgProc(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == WM_HOTKEY && wParam.ToInt32() == HOTKEY_ID_FOCUS)
+            Widgets.ExpandedDashboard.Current?.ToggleFocusFromHotkey();
+        return DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
+    /// <summary>Creates the message-only receiver once and applies the current setting.</summary>
+    private void WireFocusHotkey()
+    {
+        try
+        {
+            if (_hotkeyMsgWindow == IntPtr.Zero)
+            {
+                string className = "HaloFocusHotkeyWnd";
+                IntPtr hInstance = Marshal.GetHINSTANCE(typeof(MainWindow).Module);
+                // The delegate must outlive the class registration.
+                _hotkeyWndProcDelegate = HotkeyMsgProc;
+                var wc = new WNDCLASSW
+                {
+                    lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_hotkeyWndProcDelegate),
+                    lpszClassName = className,
+                    hInstance = hInstance,
+                };
+                RegisterClassW(ref wc);
+
+                // HWND_MESSAGE parent → message-only window (never shown, never focused).
+                _hotkeyMsgWindow = CreateWindowExW(0, className, "", 0, 0, 0, 0, 0,
+                    (IntPtr)(-3) /* HWND_MESSAGE */, IntPtr.Zero, hInstance, IntPtr.Zero);
+            }
+            if (_hotkeyMsgWindow == IntPtr.Zero) return;
+            _hotkeyWired = true;
+            Widgets.ExpandedDashboard.HotkeyWiringChanged += (_, _) => ApplyFocusHotkeyRegistration();
+            ApplyFocusHotkeyRegistration();
+        }
+        catch { /* hotkey is a convenience — never block startup */ }
+    }
+
+    private delegate IntPtr HotkeyWndProcDelegate(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    private HotkeyWndProcDelegate? _hotkeyWndProcDelegate;
+
+    private void ApplyFocusHotkeyRegistration()
+    {
+        if (_hotkeyMsgWindow == IntPtr.Zero) return;
+        try
+        {
+            UnregisterHotKey(_hotkeyMsgWindow, HOTKEY_ID_FOCUS);
+            if (DynamicIsland.Models.AppSettings.FocusHotkeyEnabled)
+                RegisterHotKey(_hotkeyMsgWindow, HOTKEY_ID_FOCUS, MOD_CONTROL | MOD_ALT, 'F');
+        }
+        catch { }
+    }
+
+    private void UnregisterFocusHotkey()
+    {
+        if (!_hotkeyWired) return;
+        try
+        {
+            if (_hotkeyMsgWindow != IntPtr.Zero)
+                UnregisterHotKey(_hotkeyMsgWindow, HOTKEY_ID_FOCUS);
+        }
+        catch { }
     }
 
     /// <summary>
@@ -530,6 +649,7 @@ public sealed partial class MainWindow : Window
                             $"pillW={_compactPillW:F0} tMs={Environment.TickCount64}");
 
         StartP30Dump();
+        WireFocusHotkey();   // STEP 6.5: Ctrl+Alt+F start/pause (honors the setting live)
     }
 
     /// <summary>

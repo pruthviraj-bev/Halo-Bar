@@ -308,14 +308,214 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
     private bool _focusSessionActive = false;
     private bool _focusSessionCompleted = false;
 
+    // STEP 6 (V1.1): when the current (or last) run started, in UTC. Set once
+    // per run on the first Start/Resume; survives pauses; cleared at the
+    // terminal event (completed / reset) after the outcome is recorded.
+    private DateTime? _focusRunStartedUtc;
+
+    /// <summary>
+    /// STEP 6 (V1.1): records one terminal focus outcome to the history store —
+    /// completed when the countdown reached 00:00 naturally, interrupted when
+    /// Reset was pressed mid-run. Runs of less than 15 s are discarded as
+    /// accidental. Called exactly ONCE per run; never per tick.
+    /// </summary>
+    private void RecordFocusOutcome(bool completed)
+    {
+        if (_focusRunStartedUtc == null) return;
+        var started = _focusRunStartedUtc.Value;
+        _focusRunStartedUtc = null;
+
+        // STEP 6.1: pomodoro BREAK phases are not focus time — never recorded.
+        if (_focusRunIsBreak)
+        {
+            _focusRunLabel = null;
+            return;
+        }
+
+        int planned = FocusTotalSeconds;
+        int elapsed = completed ? planned : Math.Max(planned - _focusSecondsRemaining, 0);
+        if (!completed && elapsed < 15) { _focusRunLabel = null; return; }
+
+        var preset = _focusSessions[_selectedFocusSessionIndex];
+        FocusHistoryStore.Append(new FocusSessionRecord
+        {
+            SessionName = preset.Name,
+            Category = string.IsNullOrWhiteSpace(preset.Category) ? null : preset.Category.Trim(),
+            Label = string.IsNullOrWhiteSpace(_focusRunLabel) ? null : _focusRunLabel!.Trim(),
+            StartedAtUtc = started,
+            EndedAtUtc = DateTime.UtcNow,
+            DurationSeconds = elapsed,
+            Completed = completed,
+        });
+        _focusRunLabel = null;
+    }
+
+    // ── STEP 6 (V1.1 focus improvements): run-mode state ────────────────────
+
+    /// <summary>Static handle for the global hotkey and exit-flush (last ctor wins — the live dashboard).</summary>
+    public static ExpandedDashboard? Current { get; private set; }
+
+    /// <summary>Pomodoro phase of the current run: true while the chained break counts down.</summary>
+    private bool _focusRunIsBreak;
+
+    /// <summary>Overtime count-up active after a completed work session (until next start/reset).</summary>
+    private bool _focusOvertimeActive;
+    private int _focusOvertimeSeconds;
+
+    /// <summary>STEP 6.2 (user feedback): pause state of the overtime count-up — the button stays ⏸ while it runs.</summary>
+    private bool _focusOvertimePaused;
+
+    /// <summary>Optional user label for the current/last run ("Writing ch. 3"), recorded to history.</summary>
+    private string? _focusRunLabel;
+
+    public void OnDashboardUnloaded()
+    {
+        if (Current == this) Current = null;
+        AppSettings.Changed -= OnAppSettingsChanged;
+    }
+
+    private void OnAppSettingsChanged()
+    {
+        HotkeyWiringChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Raised so MainWindow can register/unregister the global hotkey live.</summary>
+    internal static event EventHandler? HotkeyWiringChanged;
+
+    /// <summary>STEP 6.15: flush a still-running session as Interrupted on graceful exit.</summary>
+    public void FlushLiveRunIfAny() => RecordFocusOutcome(completed: false);
+
+    /// <summary>
+    /// STEP 6.5: global-hotkey entry point — mirrors the Play/Pause button
+    /// (pause while running; start/resume otherwise). Safe from any thread that
+    /// can reach the dispatcher; the hotkey hook marshals before calling.
+    /// </summary>
+    public void ToggleFocusFromHotkey()
+    {
+        _dispatcherQueue.TryEnqueue(() =>
+        {
+            FocusPlayPause_Click(this, new RoutedEventArgs());
+            PublishFocusState();
+        });
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    [DllImport("user32.dll")]
+    private static extern bool MessageBeep(uint uType);   // STEP 6.3: completion chime
+
+    /// <summary>Seconds since last keyboard/mouse input (for idle auto-pause).</summary>
+    private static uint IdleSeconds()
+    {
+        try
+        {
+            var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+            return GetLastInputInfo(ref lii) ? (uint)((uint)Environment.TickCount - lii.dwTime) / 1000 : 0;
+        }
+        catch { return 0; }
+    }
+
+    /// <summary>
+    /// STEP 6.3: completion cue — one-shot ring pulse plus an optional soft
+    /// system chime (Settings → General → Focus Session).
+    /// </summary>
+    private void PlayCompletionCue()
+    {
+        try
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var sb = new Storyboard();
+            foreach (var prop in new[] { "ScaleX", "ScaleY" })
+            {
+                var pulse = new DoubleAnimation
+                {
+                    From = 1, To = 1.06,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(160)),
+                    AutoReverse = true,
+                    EasingFunction = ease,
+                    EnableDependentAnimation = true,
+                };
+                Storyboard.SetTarget(pulse, FocusRingGrid);
+                Storyboard.SetTargetProperty(pulse, $"RenderTransform.{prop}");
+                sb.Children.Add(pulse);
+            }
+            sb.Begin();
+        }
+        catch { /* animation is cosmetic — never let it break completion */ }
+
+        if (AppSettings.FocusCompletionSound)
+        {
+            try { MessageBeep(0x40); } catch { }   // MB_ICONASTERISK — soft system chime
+        }
+    }
+
+    /// <summary>STEP 6.2: arm the overtime count-up when enabled.</summary>
+    private void StartOvertimeIfEnabled()
+    {
+        if (!AppSettings.FocusOvertime) return;
+        _focusOvertimeActive = true;
+        _focusOvertimePaused = false;
+        _focusOvertimeSeconds = 0;
+        OnPropertyChanged(nameof(FocusTimerText));
+        OnPropertyChanged(nameof(FocusPlayPauseIconKind));   // stays ⏸ during overtime
+    }
+
+    private void ClearOvertimeAndBreakMode()
+    {
+        _focusOvertimeActive = false;
+        _focusOvertimeSeconds = 0;
+        _focusOvertimePaused = false;
+        if (_focusRunIsBreak)
+        {
+            _focusRunIsBreak = false;
+            OnPropertyChanged(nameof(CurrentSessionName));
+        }
+    }
+
     /// <summary>
     /// Session length (seconds) for the currently selected focus session.
     /// </summary>
     private int FocusTotalSeconds => _focusSessions[_selectedFocusSessionIndex].DurationSeconds;
 
-    public string CurrentSessionName => _focusSessions[_selectedFocusSessionIndex].Name;
+    public string CurrentSessionName => _focusRunIsBreak ? "Break" : _focusSessions[_selectedFocusSessionIndex].Name;
 
-    public string FocusTimerText => $"{_focusSecondsRemaining / 60:D2}:{_focusSecondsRemaining % 60:D2}";
+    /// <summary>
+    /// STEP 6.2: while overtime is active the readout counts UP from completion
+    /// ("+03:12"); otherwise it shows remaining time as before.
+    /// </summary>
+    public string FocusTimerText
+    {
+        get
+        {
+            int seconds = _focusOvertimeActive ? _focusOvertimeSeconds : _focusSecondsRemaining;
+            return $"{(_focusOvertimeActive ? "+" : string.Empty)}{seconds / 60:D2}:{seconds % 60:D2}";
+        }
+    }
+
+    /// <summary>STEP 6.6: projected wall-clock end of the running session ("ends 15:42").</summary>
+    public string FocusFinishText
+    {
+        get
+        {
+            if (!_focusIsRunning || _focusOvertimeActive) return string.Empty;
+            var endsAt = DateTime.Now.AddSeconds(_focusSecondsRemaining);
+            string fmt = AppSettings.Use24HourClock ? "HH:mm" : "h:mm tt";
+            return $"ends {endsAt.ToString(fmt)}";
+        }
+    }
+
+    /// <summary>STEP 6.6: the finish line only occupies space while it has content.</summary>
+    public Visibility FocusFinishVisibility
+        => _focusIsRunning && !_focusOvertimeActive ? Visibility.Visible : Visibility.Collapsed;
+
 
     /// <summary>
     /// Secondary readout under the timer: the selected session's total duration
@@ -335,7 +535,10 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         }
     }
 
-    public AppIconKind FocusPlayPauseIconKind => _focusIsRunning ? AppIconKind.Pause : AppIconKind.Play;
+    public AppIconKind FocusPlayPauseIconKind =>
+        (_focusIsRunning || (_focusOvertimeActive && !_focusOvertimePaused))
+            ? AppIconKind.Pause
+            : AppIconKind.Play;
 
     /// <summary>
     /// Focus session progress from 0.0 (session start) to 1.0 (time elapsed).
@@ -442,6 +645,12 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
 
         InitializeComponent();
         _dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+
+        // STEP 6 (V1.1): static handle for the global hotkey + exit flush; and
+        // live re-render hooks when focus-related settings change.
+        Current = this;
+        Unloaded += (_, _) => OnDashboardUnloaded();
+        AppSettings.Changed += OnAppSettingsChanged;
 
         PlaybackSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(PlaybackSlider_PointerPressed), true);
         PlaybackSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(PlaybackSlider_PointerReleased), true);
@@ -664,20 +873,32 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         // (it must keep ticking while the dashboard is collapsed).
         if (_focusIsRunning)
         {
-            if (_focusSecondsRemaining > 0)
+            // STEP 6.4: auto-pause after sustained idle (Settings → General).
+            if (!_focusRunIsBreak && AppSettings.FocusAutoPauseIdle && IdleSeconds() >= 600)
+            {
+                _focusIsRunning = false;   // paused mid-run — resume keeps the run
+                OnPropertyChanged(nameof(FocusPlayPauseIconKind));
+            }
+            else if (_focusSecondsRemaining > 0)
             {
                 _focusSecondsRemaining--;
                 if (_focusSecondsRemaining == 0)
-                {
-                    _focusIsRunning = false;          // stop counting; remain at 00:00
-                    _focusSessionActive = false;      // session completed — pill ring hides
-                    SetFocusCompleted(true);          // ring turns green — session done
-                }
+                    OnCountdownReachedZero();
             }
+
             OnPropertyChanged(nameof(FocusTimerText));
             OnPropertyChanged(nameof(FocusProgressFraction));
+            OnPropertyChanged(nameof(FocusFinishText));
+        OnPropertyChanged(nameof(FocusFinishVisibility));
+            OnPropertyChanged(nameof(FocusFinishVisibility));
             OnPropertyChanged(nameof(FocusPlayPauseIconKind)); // icon returns to Play
-            FocusPillRotate.Angle = FocusProgressFraction * 360;
+            FocusPillRotate.Angle = Math.Clamp(FocusProgressFraction, 0, 1) * 360;
+        }
+        else if (_focusOvertimeActive && !_focusOvertimePaused)
+        {
+            // STEP 6.2: count up from completion until paused / next start-reset.
+            _focusOvertimeSeconds++;
+            OnPropertyChanged(nameof(FocusTimerText));
         }
         PublishFocusState();
 
@@ -1618,19 +1839,37 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         MainLayoutGrid.Visibility = Visibility.Collapsed;
         HeaderBar.Visibility = Visibility.Collapsed;
         SettingsPage.Visibility = Visibility.Visible;
-        AnimateSettingsPageIn();
+        AnimatePageIn(SettingsPage);
     }
 
     /// <summary>
-    /// Settings page opens with a 200 ms fade + 12 px slide-up so the overlay
-    /// reads as a page gliding over the dashboard rather than a hard cut.
+    /// STEP 6 (V1.1): opens the Focus Stats overlay page using the exact same
+    /// architecture as the Settings page (same-window sibling of
+    /// MainLayoutGrid). Deliberately NOT gated on _focusIsRunning — the timer
+    /// keeps ticking globally while Stats is open.
     /// </summary>
-    private void AnimateSettingsPageIn()
+    private void FocusStats_Click(object sender, RoutedEventArgs e)
+    {
+        App.IslandController.BeginAwake();
+        MainLayoutGrid.Visibility = Visibility.Collapsed;
+        HeaderBar.Visibility = Visibility.Collapsed;
+        FocusStatsPage.RefreshData();
+        FocusStatsPage.Visibility = Visibility.Visible;
+        AnimatePageIn(FocusStatsPage);
+    }
+
+    /// <summary>
+    /// Overlay pages open with a 200 ms fade + 12 px slide-up so the page
+    /// reads as gliding over the dashboard rather than a hard cut.
+    /// STEP 6 (V1.1): generalized from AnimateSettingsPageIn so the Focus
+    /// Stats page reuses the identical entrance animation.
+    /// </summary>
+    private void AnimatePageIn(FrameworkElement page)
     {
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var slide = new TranslateTransform { Y = 12 };
-        SettingsPage.RenderTransform = slide;
-        SettingsPage.Opacity = 0.0;
+        page.RenderTransform = slide;
+        page.Opacity = 0.0;
 
         var fade = new DoubleAnimation
         {
@@ -1640,7 +1879,7 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
             EnableDependentAnimation = true
         };
         fade.EasingFunction = ease;
-        Storyboard.SetTarget(fade, SettingsPage);
+        Storyboard.SetTarget(fade, page);
         Storyboard.SetTargetProperty(fade, "Opacity");
 
         var translate = new DoubleAnimation
@@ -1668,6 +1907,15 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         App.IslandController.EndAwake();
     }
 
+    /// <summary>STEP 6 (V1.1): mirrors SettingsPage_BackRequested for Focus Stats.</summary>
+    private void FocusStatsPage_BackRequested(object sender, EventArgs e)
+    {
+        FocusStatsPage.Visibility = Visibility.Collapsed;
+        MainLayoutGrid.Visibility = Visibility.Visible;
+        HeaderBar.Visibility = Visibility.Visible;
+        App.IslandController.EndAwake();
+    }
+
     private void OnIslandExpandedChanged(object? sender, bool expanded)
     {
         if (!expanded && SettingsPage.Visibility == Visibility.Visible)
@@ -1677,9 +1925,60 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
             HeaderBar.Visibility = Visibility.Visible;
             App.IslandController.EndAwake();
         }
+        if (!expanded && FocusStatsPage.Visibility == Visibility.Visible)   // STEP 6
+        {
+            FocusStatsPage.Visibility = Visibility.Collapsed;
+            MainLayoutGrid.Visibility = Visibility.Visible;
+            HeaderBar.Visibility = Visibility.Visible;
+            App.IslandController.EndAwake();
+        }
     }
 
     // ── Focus Session click handlers ───────────────────────────────────────
+
+    /// <summary>
+    /// STEP 6: the countdown hit 00:00 — routes to break-chaining (pomodoro),
+    /// completion recording, cue and overtime depending on the run phase.
+    /// </summary>
+    private void OnCountdownReachedZero()
+    {
+        if (_focusRunIsBreak)
+        {
+            // STEP 6.1: break finished → chain straight into a fresh work run.
+            _focusRunIsBreak = false;
+            _focusRunStartedUtc = DateTime.UtcNow;
+            _focusSecondsRemaining = FocusTotalSeconds;
+            FocusPillRotate.Angle = 0;
+            OnPropertyChanged(nameof(CurrentSessionName));
+            return;   // keeps running — work phase continues the cycle
+        }
+
+        // Work session completed naturally.
+        _focusIsRunning = false;
+        _focusSessionActive = false;      // pill ring hides
+        SetFocusCompleted(true);          // ring turns green — done
+        RecordFocusOutcome(completed: true);
+        PlayCompletionCue();
+
+        var preset = _focusSessions[_selectedFocusSessionIndex];
+        int breakSeconds = Math.Max(preset.BreakSeconds ?? 0, 0);
+        if (breakSeconds > 0)
+        {
+            // STEP 6.1: pomodoro — auto-start the configured break.
+            _focusRunIsBreak = true;
+            _focusRunLabel = null;
+            _focusSecondsRemaining = breakSeconds;
+            FocusPillRotate.Angle = 0;
+            _focusIsRunning = true;
+            _focusSessionActive = true;
+            SetFocusCompleted(false);
+            OnPropertyChanged(nameof(CurrentSessionName));
+        }
+        else
+        {
+            StartOvertimeIfEnabled();
+        }
+    }
 
     private void FocusPlayPause_Click(object sender, RoutedEventArgs e)
     {
@@ -1687,37 +1986,103 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         {
             _focusIsRunning = false;                       // Pause
         }
-        else if (_focusSecondsRemaining > 0)
+        else if (_focusOvertimeActive)
+        {
+            // STEP 6.2 (user feedback): the button stays ⏸ while overtime counts
+            // up — pressing it freezes/resumes the overtime clock.
+            _focusOvertimePaused = !_focusOvertimePaused;
+            OnPropertyChanged(nameof(FocusTimerText));
+            OnPropertyChanged(nameof(FocusPlayPauseIconKind));
+            PublishFocusState();
+            return;
+        }
+        else if (_focusSecondsRemaining > 0 && !_focusSessionCompleted)
         {
             _focusIsRunning = true;                        // Resume / Start
             _focusSessionActive = true;                    // pill ring stays/returns
+            CaptureRunLabel();                             // STEP 6.7
+            _focusRunStartedUtc ??= DateTime.UtcNow;       // STEP 6: stamp run start once
             SetFocusCompleted(false);
         }
         else
         {
-            _focusSecondsRemaining = FocusTotalSeconds;    // Completed -> fresh session
-            FocusPillRotate.Angle = 0;
-            _focusIsRunning = true;
-            _focusSessionActive = true;
-            SetFocusCompleted(false);
+            StartFreshRun();                               // Completed -> fresh session
         }
         OnPropertyChanged(nameof(FocusTimerText));
         OnPropertyChanged(nameof(FocusProgressFraction));
+        OnPropertyChanged(nameof(FocusFinishText));
+        OnPropertyChanged(nameof(FocusFinishVisibility));
         OnPropertyChanged(nameof(FocusPlayPauseIconKind));
+        OnPropertyChanged(nameof(RunLabelBoxVisible));   // STEP 6.7
         PublishFocusState();
     }
 
+    /// <summary>STEP 6.2/6.7: fresh work run — resets overtime, stamps start, captures the optional label.</summary>
+    private void StartFreshRun()
+    {
+        ClearOvertimeAndBreakMode();
+        _focusSecondsRemaining = FocusTotalSeconds;
+        FocusPillRotate.Angle = 0;
+        _focusIsRunning = true;
+        _focusSessionActive = true;
+        CaptureRunLabel();
+        _focusRunStartedUtc = DateTime.UtcNow;
+        SetFocusCompleted(false);
+        OnPropertyChanged(nameof(CurrentSessionName));
+    }
+
+    /// <summary>STEP 6.7: pull the optional label from the input box (once per run).</summary>
+    private void CaptureRunLabel()
+    {
+        if (_focusRunLabel != null) return;   // resuming mid-run keeps the original label
+        if (TryGetRunLabelText(out var label)) _focusRunLabel = label;
+    }
+
+
     private void FocusReset_Click(object sender, RoutedEventArgs e)
     {
+        RecordFocusOutcome(completed: false);   // STEP 6: interrupted run (if one was live)
         _focusIsRunning = false;
         _focusSessionActive = false; // reset cancels the session — pill ring hides
         SetFocusCompleted(false);
+        ClearOvertimeAndBreakMode();            // STEP 6.1/6.2: cancel cycle + overtime
+        _focusRunLabel = null;                  // STEP 6.7
         _focusSecondsRemaining = FocusTotalSeconds; // Reset to the selected session's duration
         FocusPillRotate.Angle = 0;
         OnPropertyChanged(nameof(FocusTimerText));
+        OnPropertyChanged(nameof(FocusFinishText));
+        OnPropertyChanged(nameof(FocusFinishVisibility));
         OnPropertyChanged(nameof(FocusPlayPauseIconKind));
         OnPropertyChanged(nameof(FocusProgressFraction));
+        OnPropertyChanged(nameof(RunLabelBoxVisible));   // STEP 6.7
         PublishFocusState();
+    }
+
+    /// <summary>STEP 6.7: reads (and clears) the optional run-label input box.</summary>
+    private bool TryGetRunLabelText(out string? label)
+    {
+        label = null;
+        try
+        {
+            var text = RunLabelBox?.Text;
+            if (!string.IsNullOrWhiteSpace(text)) label = text.Trim();
+            if (RunLabelBox != null) RunLabelBox.Text = string.Empty;
+        }
+        catch { }
+        return label != null;
+    }
+
+    /// <summary>
+    /// STEP 6.7 (user feedback): Enter in the label box starts the run — same as
+    /// pressing play, so the label is confirmed either way.
+    /// </summary>
+    private void RunLabelBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Enter)
+        {
+            e.Handled = true;
+            FocusPlayPause_Click(sender, e);
+        }
     }
 
     // ── Focus Session ring drag handlers ───────────────────────────────────
@@ -1747,8 +2112,11 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
     {
         session.DurationSeconds = seconds;
         _focusSecondsRemaining = seconds;
+        ClearOvertimeAndBreakMode();   // STEP 6.1/6.2
         SetFocusCompleted(false); // a new duration means a fresh (not-done) session
         OnPropertyChanged(nameof(FocusTimerText));
+        OnPropertyChanged(nameof(FocusFinishText));
+        OnPropertyChanged(nameof(FocusFinishVisibility));
         OnPropertyChanged(nameof(FocusDurationText));
         OnPropertyChanged(nameof(FocusProgressFraction));
         PublishFocusState();
@@ -1873,7 +2241,11 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         // Persist the chosen duration once; the pill stays at the angle the drag left
         // it, representing the just-chosen duration, until the running tick moves it.
         FocusSessionStore.SaveAll(_focusSessions);
+        ClearOvertimeAndBreakMode();   // STEP 6.1/6.2
         SetFocusCompleted(false); // dragging off 00:00 returns the ring to Azure
+        OnPropertyChanged(nameof(FocusTimerText));
+        OnPropertyChanged(nameof(FocusFinishText));
+        OnPropertyChanged(nameof(FocusFinishVisibility));
         OnPropertyChanged(nameof(FocusProgressFraction));
     }
 
@@ -1891,10 +2263,13 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         _selectedFocusSessionIndex = index;
         _focusSecondsRemaining = FocusTotalSeconds; // Reads the newly selected session's duration.
         FocusPillRotate.Angle = 0;
+        ClearOvertimeAndBreakMode();   // STEP 6.1/6.2: switching presets cancels any cycle
         SetFocusCompleted(false);
         UpdateFocusDotsVisual();
         OnPropertyChanged(nameof(CurrentSessionName));
         OnPropertyChanged(nameof(FocusTimerText));
+        OnPropertyChanged(nameof(FocusFinishText));
+        OnPropertyChanged(nameof(FocusFinishVisibility));
         OnPropertyChanged(nameof(FocusDurationText));
         OnPropertyChanged(nameof(FocusProgressFraction));
     }
@@ -1934,6 +2309,11 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
     private FocusSession? _focusSettingsEditingSession = null; // null = Add mode
     private string _focusSettingsDraftName = "";
     private int _focusSettingsDraftSeconds = 1500;
+    private int _focusSettingsDraftBreakSeconds = 0;          // STEP 6.1 (0 = off)
+    private string _focusSettingsDraftCategory = "";          // STEP 6.14
+
+    /// <summary>STEP 6.7: the run-label box hides while a session is running.</summary>
+    public Visibility RunLabelBoxVisible => _focusIsRunning ? Visibility.Collapsed : Visibility.Visible;
 
     public string FocusSettingsHeaderText => _focusSettingsEditingSession != null ? "Edit Session" : "New Session";
 
@@ -1946,6 +2326,8 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         OnPropertyChanged(nameof(FocusSettingsHeaderText));
         _focusSettingsDraftName = _focusSettingsEditingSession.Name;
         _focusSettingsDraftSeconds = _focusSettingsEditingSession.DurationSeconds;
+        _focusSettingsDraftBreakSeconds = Math.Max(_focusSettingsEditingSession.BreakSeconds ?? 0, 0);
+        _focusSettingsDraftCategory = _focusSettingsEditingSession.Category ?? "";
         OpenFocusSettings();
     }
 
@@ -1958,6 +2340,8 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         OnPropertyChanged(nameof(FocusSettingsHeaderText));
         _focusSettingsDraftName = "Focus";
         _focusSettingsDraftSeconds = 1500;
+        _focusSettingsDraftBreakSeconds = 0;
+        _focusSettingsDraftCategory = "";
         OpenFocusSettings();
     }
 
@@ -2025,6 +2409,9 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         FocusSettingsHoursBox.Text = (_focusSettingsDraftSeconds / 3600).ToString();
         FocusSettingsMinutesBox.Text = ((_focusSettingsDraftSeconds % 3600) / 60).ToString();
         FocusSettingsSecondsBox.Text = (_focusSettingsDraftSeconds % 60).ToString();
+        // STEP 6.1/6.14: break shown in minutes (0 = off); category free text.
+        FocusSettingsBreakBox.Text = (_focusSettingsDraftBreakSeconds / 60).ToString();
+        FocusSettingsCategoryBox.Text = _focusSettingsDraftCategory;
         UpdateSettingsReadout();
         FocusMainHeader.Visibility = Visibility.Collapsed;
         FocusMainBody.Visibility = Visibility.Collapsed;
@@ -2079,14 +2466,27 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
     {
         _focusSettingsDraftName = FocusSettingsNameBox.Text;
 
+        // STEP 6.1/6.14: break minutes (0/empty = off) + optional category.
+        int breakMinutes = int.TryParse(FocusSettingsBreakBox.Text, out int bm) ? Math.Clamp(bm, 0, 120) : 0;
+        _focusSettingsDraftBreakSeconds = breakMinutes * 60;
+        _focusSettingsDraftCategory = (FocusSettingsCategoryBox.Text ?? "").Trim();
+
         if (_focusSettingsEditingSession != null)
         {
             _focusSettingsEditingSession.Name = _focusSettingsDraftName;
+            _focusSettingsEditingSession.BreakSeconds = _focusSettingsDraftBreakSeconds > 0 ? _focusSettingsDraftBreakSeconds : null;
+            _focusSettingsEditingSession.Category = string.IsNullOrEmpty(_focusSettingsDraftCategory) ? null : _focusSettingsDraftCategory;
             ApplyDurationSeconds(_focusSettingsEditingSession, _focusSettingsDraftSeconds);
         }
         else
         {
-            var newSession = new FocusSession { Name = _focusSettingsDraftName, DurationSeconds = _focusSettingsDraftSeconds };
+            var newSession = new FocusSession
+            {
+                Name = _focusSettingsDraftName,
+                DurationSeconds = _focusSettingsDraftSeconds,
+                BreakSeconds = _focusSettingsDraftBreakSeconds > 0 ? _focusSettingsDraftBreakSeconds : null,
+                Category = string.IsNullOrEmpty(_focusSettingsDraftCategory) ? null : _focusSettingsDraftCategory,
+            };
             _focusSessions.Add(newSession);
             _selectedFocusSessionIndex = _focusSessions.Count - 1;
             OnPropertyChanged(nameof(FocusDurationText));

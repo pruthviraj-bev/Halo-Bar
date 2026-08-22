@@ -82,4 +82,7 @@ public enum AppIconKind
     // PASS 20: footer live network throughput
     Download,
     Upload,
+
+    // STEP 6 (V1.1): Focus Stats entry point
+    Stats,
 }

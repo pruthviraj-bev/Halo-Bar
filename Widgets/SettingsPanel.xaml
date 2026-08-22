@@ -309,6 +309,86 @@
                                                   OnContent="" OffContent=""
                                                   Toggled="StartWithWindowsToggle_Toggled" />
                                 </Grid>
+                                <!-- STEP 6 (V1.1): clock format for surfaced times (Focus Stats). -->
+                                <Grid Style="{StaticResource SettingRowStyle}" ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Use 24-hour time" Style="{StaticResource SettingLabelStyle}" />
+                                        <TextBlock Text="Show times as 19:16 instead of 7:16 PM."
+                                                   Style="{StaticResource SettingHintStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="Use24HourClockToggle"
+                                                  Style="{StaticResource HaloToggleStyle}"
+                                                  OnContent="" OffContent=""
+                                                  Toggled="Use24HourClockToggle_Toggled" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- STEP 6 (V1.1): Focus Session behavior options. -->
+                        <Border Style="{StaticResource SectionCardStyle}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Focus Session" Style="{StaticResource SectionTitleStyle}" />
+                                <Grid Style="{StaticResource SettingRowStyle}" ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Overtime timer" Style="{StaticResource SettingLabelStyle}" />
+                                        <TextBlock Text="Keep counting up (+MM:SS) after a session completes until you start the next one."
+                                                   Style="{StaticResource SettingHintStyle}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="FocusOvertimeToggle"
+                                                  Style="{StaticResource HaloToggleStyle}"
+                                                  OnContent="" OffContent=""
+                                                  Toggled="FocusOvertimeToggle_Toggled" />
+                                </Grid>
+                                <Grid Style="{StaticResource SettingRowStyle}" ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Completion sound" Style="{StaticResource SettingLabelStyle}" />
+                                        <TextBlock Text="Play a soft system chime when a focus session completes."
+                                                   Style="{StaticResource SettingHintStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="FocusCompletionSoundToggle"
+                                                  Style="{StaticResource HaloToggleStyle}"
+                                                  OnContent="" OffContent=""
+                                                  Toggled="FocusCompletionSoundToggle_Toggled" />
+                                </Grid>
+                                <Grid Style="{StaticResource SettingRowStyle}" ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Auto-pause when idle" Style="{StaticResource SettingLabelStyle}" />
+                                        <TextBlock Text="Pause the running session automatically after 10 minutes of no keyboard/mouse activity."
+                                                   Style="{StaticResource SettingHintStyle}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="FocusAutoPauseIdleToggle"
+                                                  Style="{StaticResource HaloToggleStyle}"
+                                                  OnContent="" OffContent=""
+                                                  Toggled="FocusAutoPauseIdleToggle_Toggled" />
+                                </Grid>
+                                <Grid Style="{StaticResource SettingRowStyle}" ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Global hotkey (Ctrl+Alt+F)" Style="{StaticResource SettingLabelStyle}" />
+                                        <TextBlock Text="Start / pause the current focus session from anywhere."
+                                                   Style="{StaticResource SettingHintStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="FocusHotkeyToggle"
+                                                  Style="{StaticResource HaloToggleStyle}"
+                                                  OnContent="" OffContent=""
+                                                  Toggled="FocusHotkeyToggle_Toggled" />
+                                </Grid>
+                                <Grid Style="{StaticResource SettingRowStyle}" ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Daily goal" Style="{StaticResource SettingLabelStyle}" />
+                                        <TextBlock Text="Draws a goal line across Today's trend bars in Stats."
+                                                   Style="{StaticResource SettingHintStyle}" />
+                                    </StackPanel>
+                                    <ComboBox Grid.Column="1" x:Name="FocusDailyGoalCombo" MinWidth="110"
+                                              SelectionChanged="FocusDailyGoalCombo_SelectionChanged">
+                                        <ComboBoxItem Content="Off" Tag="0" />
+                                        <ComboBoxItem Content="30 min" Tag="30" />
+                                        <ComboBoxItem Content="1 hour" Tag="60" />
+                                        <ComboBoxItem Content="2 hours" Tag="120" />
+                                        <ComboBoxItem Content="4 hours" Tag="240" />
+                                        <ComboBoxItem Content="6 hours" Tag="360" />
+                                        <ComboBoxItem Content="8 hours" Tag="480" />
+                                    </ComboBox>
+                                </Grid>
                             </StackPanel>
                         </Border>
                     </StackPanel>

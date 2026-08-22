@@ -182,7 +182,26 @@ public sealed partial class SettingsPanel : UserControl
         ShowRamToggle.IsOn = AppSettings.ShowRam;
         ShowNetworkToggle.IsOn = AppSettings.ShowNetworkSpeed;
         BluetoothPopupToggle.IsOn = AppSettings.ShowBluetoothConnectionPopup;
+        Use24HourClockToggle.IsOn = AppSettings.Use24HourClock;   // STEP 6 (V1.1)
+
+        // STEP 6 (V1.1 focus improvements)
+        FocusOvertimeToggle.IsOn = AppSettings.FocusOvertime;
+        FocusCompletionSoundToggle.IsOn = AppSettings.FocusCompletionSound;
+        FocusAutoPauseIdleToggle.IsOn = AppSettings.FocusAutoPauseIdle;
+        FocusHotkeyToggle.IsOn = AppSettings.FocusHotkeyEnabled;
         _suppressToggle = false;
+
+        int goalMinutes = AppSettings.FocusDailyGoalMinutes;
+        _suppressCombo = true;
+        foreach (var item in FocusDailyGoalCombo.Items.Cast<ComboBoxItem>())
+        {
+            if (int.TryParse(item.Tag as string, out int minutes) && minutes == goalMinutes)
+            {
+                FocusDailyGoalCombo.SelectedItem = item;
+                break;
+            }
+        }
+        _suppressCombo = false;
 
         // Weather location
         WeatherCurrentLabel.Text = $"Current: {App.LocationService.LocationName}";
@@ -563,5 +582,48 @@ public sealed partial class SettingsPanel : UserControl
     {
         if (_suppressToggle) return;
         AppSettings.SetShowBluetoothConnectionPopup(BluetoothPopupToggle.IsOn);
+    }
+
+    /// <summary>STEP 6 (V1.1): 12 h / 24 h clock switch (General section).</summary>
+    private void Use24HourClockToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggle) return;
+        AppSettings.SetUse24HourClock(Use24HourClockToggle.IsOn);
+    }
+
+    // ── STEP 6 (V1.1 focus improvements) ─────────────────────────────────────
+
+    private void FocusOvertimeToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggle) return;
+        AppSettings.SetFocusOvertime(FocusOvertimeToggle.IsOn);
+    }
+
+    private void FocusCompletionSoundToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggle) return;
+        AppSettings.SetFocusCompletionSound(FocusCompletionSoundToggle.IsOn);
+    }
+
+    private void FocusAutoPauseIdleToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggle) return;
+        AppSettings.SetFocusAutoPauseIdle(FocusAutoPauseIdleToggle.IsOn);
+    }
+
+    private void FocusHotkeyToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggle) return;
+        AppSettings.SetFocusHotkeyEnabled(FocusHotkeyToggle.IsOn);
+    }
+
+    private void FocusDailyGoalCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressCombo) return;
+        if (FocusDailyGoalCombo.SelectedItem is ComboBoxItem item
+            && int.TryParse(item.Tag as string, out int minutes))
+        {
+            AppSettings.SetFocusDailyGoalMinutes(minutes);
+        }
     }
 }

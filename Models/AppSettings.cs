@@ -42,6 +42,18 @@ public static class AppSettings
     public static int ClipboardAutoDelete { get; private set; } = 30;
     public static bool ShowBluetoothConnectionPopup { get; private set; } = true;
 
+    // STEP 6 (V1.1): clock format for surfaced times. Default mirrors the OS
+    // regional short-time pattern (12 h cultures use AM/PM).
+    public static bool Use24HourClock { get; private set; } =
+        !System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("tt");
+
+    // STEP 6 (V1.1 focus improvements):
+    public static bool FocusOvertime { get; private set; } = true;          // count up after completion
+    public static bool FocusCompletionSound { get; private set; } = false;  // soft cue on completion
+    public static bool FocusAutoPauseIdle { get; private set; } = false;    // pause when idle ≥10 min
+    public static bool FocusHotkeyEnabled { get; private set; } = true;     // Ctrl+Alt+F start/pause
+    public static int FocusDailyGoalMinutes { get; private set; } = 0;      // 0 = off
+
     private sealed class AppSettingsFile
     {
         public bool StartWithWindows { get; set; }
@@ -54,6 +66,12 @@ public static class AppSettings
         public string? SelectedDrive { get; set; }
         public int? ClipboardAutoDelete { get; set; }
         public bool? ShowBluetoothConnectionPopup { get; set; }
+        public bool? Use24HourClock { get; set; }
+        public bool? FocusOvertime { get; set; }
+        public bool? FocusCompletionSound { get; set; }
+        public bool? FocusAutoPauseIdle { get; set; }
+        public bool? FocusHotkeyEnabled { get; set; }
+        public int? FocusDailyGoalMinutes { get; set; }
     }
 
     /// <summary>
@@ -97,6 +115,14 @@ public static class AppSettings
                 ClipboardAutoDelete = Math.Max(0, data.ClipboardAutoDelete.Value);
             if (data.ShowBluetoothConnectionPopup.HasValue)
                 ShowBluetoothConnectionPopup = data.ShowBluetoothConnectionPopup.Value;
+            if (data.Use24HourClock.HasValue)
+                Use24HourClock = data.Use24HourClock.Value;
+            if (data.FocusOvertime.HasValue) FocusOvertime = data.FocusOvertime.Value;
+            if (data.FocusCompletionSound.HasValue) FocusCompletionSound = data.FocusCompletionSound.Value;
+            if (data.FocusAutoPauseIdle.HasValue) FocusAutoPauseIdle = data.FocusAutoPauseIdle.Value;
+            if (data.FocusHotkeyEnabled.HasValue) FocusHotkeyEnabled = data.FocusHotkeyEnabled.Value;
+            if (data.FocusDailyGoalMinutes.HasValue)
+                FocusDailyGoalMinutes = Math.Max(0, data.FocusDailyGoalMinutes.Value);
         }
         catch (Exception ex)
         {
@@ -124,6 +150,12 @@ public static class AppSettings
                 SelectedDrive = SelectedDrive,
                 ClipboardAutoDelete = ClipboardAutoDelete,
                 ShowBluetoothConnectionPopup = ShowBluetoothConnectionPopup,
+                Use24HourClock = Use24HourClock,
+                FocusOvertime = FocusOvertime,
+                FocusCompletionSound = FocusCompletionSound,
+                FocusAutoPauseIdle = FocusAutoPauseIdle,
+                FocusHotkeyEnabled = FocusHotkeyEnabled,
+                FocusDailyGoalMinutes = FocusDailyGoalMinutes,
             };
             File.WriteAllText(SettingsFile, JsonSerializer.Serialize(data, SerializerOptions));
         }
@@ -218,6 +250,58 @@ public static class AppSettings
     {
         if (ShowBluetoothConnectionPopup == value) return;
         ShowBluetoothConnectionPopup = value;
+        Save();
+        Changed?.Invoke();
+    }
+
+    /// <summary>STEP 6 (V1.1): 12 h / 24 h clock switch for surfaced times.</summary>
+    public static void SetUse24HourClock(bool value)
+    {
+        if (Use24HourClock == value) return;
+        Use24HourClock = value;
+        Save();
+        Changed?.Invoke();
+    }
+
+    // ── STEP 6 (V1.1 focus improvements) ─────────────────────────────────────
+
+    public static void SetFocusOvertime(bool value)
+    {
+        if (FocusOvertime == value) return;
+        FocusOvertime = value;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public static void SetFocusCompletionSound(bool value)
+    {
+        if (FocusCompletionSound == value) return;
+        FocusCompletionSound = value;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public static void SetFocusAutoPauseIdle(bool value)
+    {
+        if (FocusAutoPauseIdle == value) return;
+        FocusAutoPauseIdle = value;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public static void SetFocusHotkeyEnabled(bool value)
+    {
+        if (FocusHotkeyEnabled == value) return;
+        FocusHotkeyEnabled = value;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public static void SetFocusDailyGoalMinutes(int minutes)
+    {
+        int clamped = Math.Max(0, minutes);
+        if (FocusDailyGoalMinutes == clamped) return;
+        FocusDailyGoalMinutes = clamped;
         Save();
         Changed?.Invoke();
     }

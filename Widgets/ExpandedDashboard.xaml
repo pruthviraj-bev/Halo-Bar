@@ -374,25 +374,26 @@
                         </StackPanel>
                     </controls:WidgetCard.HeaderContent>
                     <controls:WidgetCard.BodyContent>
-                        <Grid RowDefinitions="Auto,*" RowSpacing="8">
+                        <Grid RowDefinitions="Auto,*" RowSpacing="6">
                             <!-- Filter pills — same glass language as the clipboard All/Pinned row.
                                  PASS 7.1: sentence-case text (Connected/Available). -->
                             <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto" ColumnSpacing="8">
                                 <Button x:Name="BluetoothConnectedFilterButton" Style="{StaticResource ClipFilterToggleStyle}" Content="Connected" Click="BluetoothConnectedFilter_Click" />
                                 <Button x:Name="BluetoothAvailableFilterButton" Grid.Column="1" Style="{StaticResource ClipFilterToggleStyle}" Content="Available" Click="BluetoothAvailableFilter_Click" />
                             </Grid>
-                            <!-- PASS 7.1: FIXED 120 DIP device viewport. The card height is constant
-                                 (1 or 20 devices look the same); extra devices scroll inside this
-                                 viewport via the shared Halo scrollbar (HaloScrollViewerTemplate /
-                                 HaloScrollBarStyle, same Azure-on-hover behavior as the clipboard
-                                 list). Header + filter pills stay stationary; the viewport clips
-                                 rows at its boundary. -->
+                            <!-- PASS 7.1 + STEP 6 (user request): FIXED 80 DIP device viewport —
+                                  trimmed so the Focus card below gets the reclaimed height.
+                                  The card height stays constant (1 or 20 devices look the same);
+                                  extra devices scroll inside this viewport via the shared Halo
+                                  scrollbar (HaloScrollViewerTemplate / HaloScrollBarStyle, same
+                                  Azure-on-hover behavior as the clipboard list). Header + filter
+                                  pills stay stationary; the viewport clips rows at its boundary. -->
                             <Grid Grid.Row="1">
                                 <TextBlock x:Name="BluetoothEmptyText" Text="Scanning…" FontSize="10"
                                            Foreground="{ThemeResource TextSecondaryBrush}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                            Visibility="{x:Bind BluetoothEmptyVisibility, Mode=OneWay}"/>
-                                <ScrollViewer Height="120" VerticalScrollBarVisibility="Auto" Padding="0,0,12,0"
+                                <ScrollViewer Height="80" VerticalScrollBarVisibility="Auto" Padding="0,0,12,0"
                                               Template="{StaticResource HaloScrollViewerTemplate}"
                                               Visibility="{x:Bind BluetoothListVisibility, Mode=OneWay}">
                                     <ItemsControl ItemsSource="{x:Bind BluetoothItems}">
@@ -477,13 +478,18 @@
                                  heading, so the body stack is only ring + dots — vertically
                                  centered so all five layers fit the frozen card height with
                                  slack (the dots row is never pushed out). -->
-                            <StackPanel x:Name="FocusMainBody" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">
+                            <StackPanel x:Name="FocusMainBody" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
                                 <!-- PASS 4: the ring is the Focus card's hero. 160×160 DIP,
                                      14 DIP stroke (centerline radius 73), progress from 12
                                      o'clock clockwise; the drag surface keeps the full-ring
                                      hit target. Geometry (Center 80 / Radius 73) is shared with
                                      FocusProgressToArcConverter and the drag/proximity math. -->
-                                <Grid x:Name="FocusRingGrid" Width="160" Height="160">
+                                <Grid x:Name="FocusRingGrid" Width="160" Height="160"
+                                      ToolTipService.ToolTip="Drag around the ring to adjust the duration">
+                                    <Grid.RenderTransform>
+                                        <!-- STEP 6.3: completion pulse target (scaled from ring center). -->
+                                        <ScaleTransform x:Name="FocusRingScale" CenterX="80" CenterY="80" />
+                                    </Grid.RenderTransform>
                                     <!-- Quiet neutral track — subordinate to the Azure arc. -->
                                     <Ellipse Stroke="{ThemeResource TextSecondaryBrush}" StrokeThickness="14" Opacity="0.18" />
                                     <!-- Progress arc — Azure while a session is in progress,
@@ -510,6 +516,12 @@
                                     <StackPanel IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="2">
                                         <TextBlock Text="{x:Bind FocusTimerText, Mode=OneWay}" Style="{StaticResource Type.Display}" Foreground="{ThemeResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
                                         <TextBlock Text="{x:Bind CurrentSessionName, Mode=OneWay}" Style="{StaticResource Type.Caption}" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                        <!-- STEP 6.6: projected wall-clock finish while running
+                                             (collapsed when idle so the card keeps its slack). -->
+                                        <TextBlock Text="{x:Bind FocusFinishText, Mode=OneWay}"
+                                                   Visibility="{x:Bind FocusFinishVisibility, Mode=OneWay}"
+                                                   FontSize="10"
+                                                   Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
                                     </StackPanel>
                                     <!-- Transparent drag surface: full-ring hit target, topmost. -->
                                     <Ellipse Fill="Transparent" x:Name="FocusRingDragSurface"
@@ -548,6 +560,16 @@
                                         <controls:AppIcon Kind="Add" Width="12" Height="12"/>
                                     </Button>
                                 </StackPanel>
+                                <!-- STEP 6.7: optional label for the next run — recorded to
+                                     Stats history and shown as the primary line there.
+                                     Compact height so the frozen card keeps its slack.
+                                     Enter OR the play button starts the labeled run. -->
+                                <TextBox x:Name="RunLabelBox" Style="{StaticResource FocusGlassInputStyle}"
+                                         PlaceholderText="Label this run (optional)" MaxLength="60"
+                                         Height="30" Padding="10,4" FontSize="12"
+                                         ToolTipService.ToolTip="Type a label, then press Enter or the play button — it's saved with this run in Stats."
+                                         KeyDown="RunLabelBox_KeyDown"
+                                         Visibility="{x:Bind RunLabelBoxVisible, Mode=OneWay}"/>
                             </StackPanel>
                             <StackPanel x:Name="FocusSettingsBody" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Stretch" Spacing="10">
                                 <TextBox x:Name="FocusSettingsNameBox" Style="{StaticResource FocusGlassInputStyle}"
@@ -576,6 +598,19 @@
                                         <TextBlock Text="S" FontSize="10" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
                                     </StackPanel>
                                 </Grid>
+                                <!-- STEP 6.1/6.14: pomodoro break + optional category. -->
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                                    <StackPanel Grid.Column="0" Spacing="2">
+                                        <TextBox x:Name="FocusSettingsBreakBox" Style="{StaticResource FocusGlassInputStyle}"
+                                                 PlaceholderText="0 = off" MaxLength="3"/>
+                                        <TextBlock Text="Break after completion (min)" FontSize="10" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="2">
+                                        <TextBox x:Name="FocusSettingsCategoryBox" Style="{StaticResource FocusGlassInputStyle}"
+                                                 PlaceholderText="Optional" MaxLength="30"/>
+                                        <TextBlock Text="Category (Stats grouping)" FontSize="10" Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                    </StackPanel>
+                                </Grid>
                             </StackPanel>
                         </Grid>
                     </controls:WidgetCard.BodyContent>
@@ -594,6 +629,13 @@
                                 <Button Style="{StaticResource CardButtonStyle}"
                                         Click="FocusSettings_Click" ToolTipService.ToolTip="Settings">
                                     <controls:AppIcon Kind="Settings" Width="16" Height="16"/>
+                                </Button>
+                                <!-- STEP 6: Focus Stats — opens the stats overlay page.
+                                     Deliberately NOT gated on _focusIsRunning: the timer
+                                     keeps running while Stats is open. -->
+                                <Button Style="{StaticResource CardButtonStyle}"
+                                        Click="FocusStats_Click" ToolTipService.ToolTip="Stats">
+                                    <controls:AppIcon Kind="Stats" Width="16" Height="16"/>
                                 </Button>
                             </StackPanel>
                             <StackPanel x:Name="FocusSettingsFooter" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="{StaticResource Spacing.M}" Margin="0,8,0,0">
@@ -950,5 +992,16 @@
                          Height="640"
                          Visibility="Collapsed"
                          BackRequested="SettingsPage_BackRequested" />
+
+    <!-- STEP 6 (V1.1): Focus Stats overlay page — same architecture as the
+         Settings page (same-window sibling of MainLayoutGrid, BackRequested
+         event, identical entrance animation). No second HWND. -->
+    <local:FocusStatsPanel x:Name="FocusStatsPage"
+                           HorizontalAlignment="Stretch"
+                           VerticalAlignment="Stretch"
+                           Width="620"
+                           Height="640"
+                           Visibility="Collapsed"
+                           BackRequested="FocusStatsPage_BackRequested" />
 </Grid>
 </UserControl>
