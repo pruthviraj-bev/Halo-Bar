@@ -1,0 +1,364 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="DynamicIsland.Widgets.RssPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:controls="using:DynamicIsland.Controls"
+    xmlns:primitives="using:Microsoft.UI.Xaml.Controls.Primitives"
+    mc:Ignorable="d">
+
+    <UserControl.Resources>
+        <!-- STEP 7 (V1.1): RSS Feed page — same shell language as Settings/Focus
+             Stats. Three-column workspace: feeds sidebar / article list / reader. -->
+
+        <Style x:Key="PillButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="11,5" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{ThemeResource TextSecondaryBrush}" />
+            <Setter Property="UseSystemFocusVisuals" Value="False" />
+        </Style>
+
+        <Style x:Key="IconButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="UseSystemFocusVisuals" Value="False" />
+        </Style>
+
+        <!-- Halo scrollbar (same thin rounded thumb as dashboard/clipboard/stats). -->
+        <ControlTemplate x:Key="ScrollBarTransparentButtonTemplate" TargetType="primitives:RepeatButton">
+            <Grid Background="Transparent" />
+        </ControlTemplate>
+
+        <Style x:Key="HaloScrollBarStyle" TargetType="primitives:ScrollBar">
+            <Setter Property="Width" Value="10" />
+            <Setter Property="MinWidth" Value="10" />
+            <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="primitives:ScrollBar">
+                        <Grid x:Name="VerticalRoot" Background="Transparent">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Rectangle x:Name="VerticalTrackRect" Grid.RowSpan="5" Fill="Transparent" Opacity="0" />
+                            <primitives:RepeatButton x:Name="VerticalSmallDecrease" Grid.Row="0" Opacity="0" IsTabStop="False"
+                                                     Template="{StaticResource ScrollBarTransparentButtonTemplate}" />
+                            <primitives:RepeatButton x:Name="VerticalLargeDecrease" Grid.Row="1" Opacity="0" IsTabStop="False"
+                                                     Template="{StaticResource ScrollBarTransparentButtonTemplate}" />
+                            <!-- STEP 7 fix: hover accent via code-behind brush swap — a parent
+                                 template's storyboard cannot reach names inside the nested
+                                 Thumb template (separate namescope). Same as clipboard. -->
+                            <primitives:Thumb x:Name="VerticalThumb" Grid.Row="2" Width="10" MinHeight="24"
+                                              Background="{StaticResource Semantic.State.Muted}"
+                                              AutomationProperties.AccessibilityView="Raw"
+                                              PointerEntered="RssScrollThumb_PointerEntered"
+                                              PointerExited="RssScrollThumb_PointerExited"
+                                              PointerPressed="RssScrollThumb_PointerPressed"
+                                              PointerReleased="RssScrollThumb_PointerReleased"
+                                              PointerCaptureLost="RssScrollThumb_PointerCaptureLost">
+                                <primitives:Thumb.Template>
+                                    <ControlTemplate TargetType="primitives:Thumb">
+                                        <Border x:Name="ThumbVisual" CornerRadius="2" Margin="3,0,3,0"
+                                                Background="{TemplateBinding Background}" Opacity="0.1" />
+                                    </ControlTemplate>
+                                </primitives:Thumb.Template>
+                            </primitives:Thumb>
+                            <primitives:RepeatButton x:Name="VerticalLargeIncrease" Grid.Row="3" Opacity="0" IsTabStop="False"
+                                                     Template="{StaticResource ScrollBarTransparentButtonTemplate}" />
+                            <primitives:RepeatButton x:Name="VerticalSmallIncrease" Grid.Row="4" Opacity="0" IsTabStop="False"
+                                                     Template="{StaticResource ScrollBarTransparentButtonTemplate}" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <ControlTemplate x:Key="HaloScrollViewerTemplate" TargetType="ScrollViewer">
+            <Grid Background="{TemplateBinding Background}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ScrollContentPresenter x:Name="ScrollContentPresenter"
+                                        Margin="{TemplateBinding Padding}"
+                                        ContentTemplate="{TemplateBinding ContentTemplate}" />
+                <Grid Grid.Column="1"
+                      Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}">
+                    <primitives:ScrollBar x:Name="VerticalScrollBar"
+                                          Style="{StaticResource HaloScrollBarStyle}"
+                                          IsTabStop="False"
+                                          Maximum="{TemplateBinding ScrollableHeight}"
+                                          Orientation="Vertical"
+                                          Value="{TemplateBinding VerticalOffset}"
+                                          ViewportSize="{TemplateBinding ViewportHeight}"
+                                          HorizontalAlignment="Right" />
+                </Grid>
+            </Grid>
+        </ControlTemplate>
+    </UserControl.Resources>
+
+    <Grid RequestedTheme="Dark" Background="{StaticResource Semantic.Surface.Default}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- ── Header: Halo Bar identity · Home · Close ── -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Height="24" Margin="8,8,8,4">
+            <TextBlock Grid.Column="0" Text="Halo Bar" FontSize="16" FontWeight="Bold"
+                       Foreground="{ThemeResource TextSecondaryBrush}"
+                       Margin="4,0,0,0" VerticalAlignment="Center" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Button Style="{StaticResource IconButtonStyle}" Click="HomeButton_Click"
+                        ToolTipService.ToolTip="Back to dashboard">
+                    <controls:AppIcon Kind="Home" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
+                </Button>
+                <Button Style="{StaticResource IconButtonStyle}" Click="CloseButton_Click"
+                        ToolTipService.ToolTip="Close to compact view">
+                    <controls:AppIcon Kind="Dismiss" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- ── Two-column workspace: collapsible sidebar + content ── -->
+        <Grid Grid.Row="1" Margin="12,4,12,12" ColumnDefinitions="Auto,*">
+
+            <!-- ── FEEDS SIDEBAR (collapsible 110 ⇄ 44 rail; hover opens rail) ── -->
+            <!-- Faint, rounded panel fill makes the rail read as an interactive
+                 strip; the right-edge divider is part of the sidebar so hovering
+                 it opens it. Width animates smoothly on open/close. -->
+            <Border Grid.Column="0" Margin="0,2,0,0" Background="{StaticResource Semantic.Surface.Raised05}"
+                    CornerRadius="10" x:Name="SidebarChrome">
+                <Grid x:Name="SidebarHost" Width="110" RowDefinitions="Auto,*,Auto" Margin="0,2,0,2"
+                      Background="Transparent">
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,8" Height="22">
+                        <TextBlock x:Name="SidebarTitle" Text="FEEDS" FontSize="11" FontWeight="Bold"
+                                    Foreground="{ThemeResource TextSecondaryBrush}" CharacterSpacing="50"
+                                    VerticalAlignment="Center"/>
+                        <Button x:Name="SidebarToggleButton" Grid.Column="1" Style="{StaticResource IconButtonStyle}"
+                                Width="20" Height="20" Click="SidebarToggle_Click"
+                                ToolTipService.ToolTip="Collapse sidebar">
+                            <controls:AppIcon x:Name="SidebarToggleIcon" Kind="ChevronLeft" Width="11" Height="11"
+                                               Fill="{ThemeResource TextSecondaryBrush}"/>
+                        </Button>
+                        <Button Grid.Column="2" Style="{StaticResource IconButtonStyle}" Width="20" Height="20"
+                                Click="AddFeed_Click" ToolTipService.ToolTip="Add feed">
+                            <controls:AppIcon Kind="Add" Width="11" Height="11" Fill="{ThemeResource TextSecondaryBrush}"/>
+                        </Button>
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,4,0"
+                                   Template="{StaticResource HaloScrollViewerTemplate}">
+                        <StackPanel x:Name="FeedListHost" Spacing="3" />
+                    </ScrollViewer>
+                    <Button x:Name="MarkAllReadButton" Grid.Row="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                            Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="8"
+                            Click="MarkAllRead_Click" ToolTipService.ToolTip="Mark every article in the current context read">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <controls:AppIcon Kind="Checkmark" Width="13" Height="13" Fill="{ThemeResource TextSecondaryBrush}"/>
+                            <TextBlock x:Name="MarkAllText" Text="Mark all as read" FontSize="11" Foreground="{ThemeResource TextSecondaryBrush}"/>
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Hoverable divider: part of the sidebar, so hovering it opens the rail -->
+                    <Border x:Name="SidebarDivider" Grid.RowSpan="3" HorizontalAlignment="Right" Width="1"
+                            VerticalAlignment="Stretch" Margin="0,4,0,4"
+                            Background="{StaticResource Semantic.Border.Subtle}"/>
+                </Grid>
+            </Border>
+
+            <!-- ── CONTENT AREA: article list ⇄ reader view ── -->
+            <Grid Grid.Column="1" Margin="10,0,0,0">
+                <!-- LIST VIEW -->
+                <Grid x:Name="ArticleListView" RowDefinitions="Auto,Auto,*,Auto" Margin="0,2,0,0">
+                <!-- RSS header + actions -->
+                <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+                    <StackPanel Orientation="Horizontal" Spacing="9">
+                        <controls:AppIcon Kind="Feed" Width="18" Height="18" Fill="{ThemeResource AccentBrush}"/>
+                        <StackPanel>
+                            <TextBlock Text="RSS Feed" FontSize="15" FontWeight="Bold"
+                                       Foreground="{ThemeResource TextPrimaryBrush}"/>
+                            <TextBlock Text="Stay updated with your favorite sources." FontSize="10"
+                                       Foreground="{ThemeResource TextSecondaryBrush}"/>
+                        </StackPanel>
+                        <TextBox x:Name="SearchBox" Width="170" Height="32"
+                                 PlaceholderText="Search articles"
+                                 VerticalAlignment="Center" Margin="12,0,0,0"
+                                 TextChanged="SearchBox_TextChanged"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
+                        <Button x:Name="RefreshButton" Style="{StaticResource IconButtonStyle}"
+                                Click="Refresh_Click" ToolTipService.ToolTip="Refresh feeds">
+                            <Grid RenderTransformOrigin="0.5,0.5">
+                                <Grid.RenderTransform>
+                                    <RotateTransform x:Name="RefreshIconRotate" Angle="0"/>
+                                </Grid.RenderTransform>
+                                <controls:AppIcon x:Name="RefreshIcon" Kind="Reset" Width="14" Height="14"
+                                                  Fill="{ThemeResource TextSecondaryBrush}"/>
+                            </Grid>
+                        </Button>
+                        <Button Style="{StaticResource IconButtonStyle}" Click="MoreMenu_Click"
+                                ToolTipService.ToolTip="More options">
+                            <controls:AppIcon Kind="More" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
+                            <Button.Flyout>
+                                <MenuFlyout x:Name="MoreFlyout" Placement="BottomEdgeAlignedRight">
+                                    <MenuFlyoutItem Text="Refresh all feeds" Click="Refresh_Click"/>
+                                    <MenuFlyoutItem Text="Retry failed feeds" x:Name="RetryFailedItem" Click="RetryFailed_Click"/>
+                                    <MenuFlyoutSeparator/>
+                                    <MenuFlyoutItem Text="Mark all as read" Click="MarkAllRead_Click"/>
+                                    <MenuFlyoutSeparator/>
+                                    <ToggleMenuFlyoutItem x:Name="AutoRefreshToggle" Text="Auto-refresh" Click="AutoRefreshToggle_Click"/>
+                                    <MenuFlyoutSubItem Text="Refresh interval">
+                                        <ToggleMenuFlyoutItem x:Name="Interval15" Text="Every 15 minutes" Tag="15" Click="Interval_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="Interval30" Text="Every 30 minutes" Tag="30" Click="Interval_Click"/>
+                                        <ToggleMenuFlyoutItem x:Name="Interval60" Text="Every hour"        Tag="60" Click="Interval_Click"/>
+                                    </MenuFlyoutSubItem>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Filter pills + sort -->
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Button Content="All"      Tag="all"     Style="{StaticResource PillButtonStyle}" Click="Filter_Click" />
+                        <Button Content="Unread"   Tag="unread"  Style="{StaticResource PillButtonStyle}" Click="Filter_Click" />
+                        <Button Content="Starred"  Tag="starred" Style="{StaticResource PillButtonStyle}" Click="Filter_Click" />
+                    </StackPanel>
+                    <Button x:Name="SortButton" Grid.Column="1" Style="{StaticResource PillButtonStyle}"
+                            Content="Newest ▼" Click="SortToggle_Click">
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="SortFlyout" Placement="BottomEdgeAlignedRight">
+                                <ToggleMenuFlyoutItem Text="Newest" Tag="newest" IsChecked="True" Click="Sort_Changed"/>
+                                <ToggleMenuFlyoutItem Text="Oldest" Tag="oldest" Click="Sort_Changed"/>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </Grid>
+
+                <!-- Article list -->
+                <Grid Grid.Row="2">
+                    <TextBlock x:Name="ArticleEmptyNote" Visibility="Collapsed"
+                               Text="No articles found." FontSize="11"
+                               Foreground="{ThemeResource TextSecondaryBrush}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <ScrollViewer x:Name="ArticlesScroll" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0"
+                                  Template="{StaticResource HaloScrollViewerTemplate}">
+                        <ItemsRepeater x:Name="ArticleListHost">
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate>
+                                    <Border />
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+
+            <!-- ── READER VIEW (slide-in over the list; sidebar stays) ── -->
+            <Grid Grid.Column="2" x:Name="ReaderView" Visibility="Collapsed"
+                  RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" Margin="0,2,0,0">
+                <!-- Reader actions -->
+                <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,8">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
+                        <Button Style="{StaticResource PillButtonStyle}" Click="ReaderBack_Click"
+                                ToolTipService.ToolTip="Back to article list">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <controls:AppIcon Kind="ChevronLeft" Width="11" Height="11"
+                                                  Fill="{ThemeResource TextSecondaryBrush}"/>
+                                <TextBlock Text="Back"/>
+                            </StackPanel>
+                        </Button>
+                        <TextBlock x:Name="ReaderSourceLabel" Text="" FontSize="11" FontWeight="Bold"
+                                   Foreground="{ThemeResource AccentBrush}" VerticalAlignment="Center" Opacity="0.9"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                        <Button x:Name="StarButton" Style="{StaticResource IconButtonStyle}" Click="Star_Click"
+                                ToolTipService.ToolTip="Star / unstar">
+                            <controls:AppIcon x:Name="StarIcon" Kind="Star" Width="13" Height="13"
+                                              Filled="True"
+                                              Fill="{ThemeResource TextSecondaryBrush}"/>
+                        </Button>
+                        <!-- STEP 7 revision (user): save for later -->
+                        <Button x:Name="ReadLaterButton" Style="{StaticResource IconButtonStyle}" Click="ReadLater_Click"
+                                ToolTipService.ToolTip="Read later">
+                            <controls:AppIcon x:Name="ReadLaterIcon" Kind="Bookmark" Width="13" Height="13"
+                                              Filled="True"
+                                              Fill="{ThemeResource TextSecondaryBrush}"/>
+                        </Button>
+                        <Button x:Name="ReadStateButton" Style="{StaticResource IconButtonStyle}" Click="ToggleRead_Click"
+                                ToolTipService.ToolTip="Mark as unread">
+                            <controls:AppIcon x:Name="ReadStateIcon" Kind="MailUnread" Width="13" Height="13"
+                                              Fill="{ThemeResource TextSecondaryBrush}"/>
+                        </Button>
+                        <Button Style="{StaticResource IconButtonStyle}" Click="Share_Click"
+                                ToolTipService.ToolTip="Copy link to share">
+                            <controls:AppIcon Kind="Link" Width="13" Height="13" Fill="{ThemeResource TextSecondaryBrush}"/>
+                        </Button>
+                        <Button Style="{StaticResource IconButtonStyle}" Click="OpenExternal_Click"
+                                ToolTipService.ToolTip="Open in browser">
+                            <controls:AppIcon Kind="OpenInNew" Width="13" Height="13" Fill="{ThemeResource TextSecondaryBrush}"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Title -->
+                <TextBlock x:Name="ReaderTitle" Grid.Row="1" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold"
+                           Foreground="{ThemeResource TextPrimaryBrush}" Margin="0,0,0,4"/>
+
+                <!-- Metadata -->
+                <TextBlock x:Name="ReaderMeta" Grid.Row="2" FontSize="10"
+                           Foreground="{ThemeResource TextSecondaryBrush}" Margin="0,0,0,8"/>
+
+                <!-- Hero image -->
+                <Border x:Name="HeroBorder" Grid.Row="3" Height="170" CornerRadius="10"
+                        Margin="0,0,0,10" Visibility="Collapsed">
+                    <Border.Background>
+                        <ImageBrush x:Name="HeroImageBrush" Stretch="Uniform"/>
+                    </Border.Background>
+                </Border>
+
+                <!-- Content scroll -->
+                <ScrollViewer Grid.Row="4" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0"
+                              Template="{StaticResource HaloScrollViewerTemplate}">
+                    <StackPanel Spacing="8">
+                        <TextBlock x:Name="ReaderEmptyNote" TextWrapping="Wrap" FontSize="11"
+                                   Foreground="{ThemeResource TextSecondaryBrush}"
+                                   Text="Select an article to read it here."/>
+                        <StackPanel x:Name="ReaderContentHost" Spacing="9"/>
+                        <Border x:Name="ReaderCategoryChip" Visibility="Collapsed" HorizontalAlignment="Left"
+                                Background="{StaticResource Semantic.Surface.CardTint}" CornerRadius="9" Padding="9,3">
+                            <TextBlock x:Name="ReaderCategoryText" FontSize="10"
+                                       Foreground="{ThemeResource TextSecondaryBrush}"/>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Prev / position / Next -->
+                <Grid Grid.Row="5" ColumnDefinitions="Auto,*,Auto" Margin="0,8,0,0">
+                    <Button Grid.Column="0" Style="{StaticResource PillButtonStyle}" x:Name="PrevButton"
+                            Content="← Previous" Click="Prev_Click"/>
+                    <TextBlock x:Name="PositionText" Grid.Column="1" Text="" FontSize="10"
+                               Foreground="{ThemeResource TextSecondaryBrush}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Button Grid.Column="2" Style="{StaticResource PillButtonStyle}" x:Name="NextButton"
+                            Content="Next →" Click="Next_Click"/>
+                </Grid>
+                </Grid>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

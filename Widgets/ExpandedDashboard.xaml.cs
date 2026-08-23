@@ -1793,6 +1793,22 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
     private void HomeButton_Click(object sender, RoutedEventArgs e)
         => App.IslandController.CollapseToPill();
 
+    // ── Header feed (STEP 7: RSS reader entry point) ────────────────────────
+
+    /// <summary>
+    /// STEP 7 (V1.1): opens the RSS Feed overlay page — same architecture as
+    /// Settings/Focus Stats. The timer keeps ticking; island stays awake.
+    /// </summary>
+    private void FeedButton_Click(object sender, RoutedEventArgs e)
+    {
+        App.IslandController.BeginAwake();
+        MainLayoutGrid.Visibility = Visibility.Collapsed;
+        HeaderBar.Visibility = Visibility.Collapsed;
+        RssPage.Open();
+        RssPage.Visibility = Visibility.Visible;
+        AnimatePageIn(RssPage);
+    }
+
     // ── Footer settings gear (PASS 21: shows the Settings page overlay) ─────
 
     /// <summary>
@@ -1916,6 +1932,28 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         App.IslandController.EndAwake();
     }
 
+    /// <summary>STEP 7: Home on the RSS page returns to the dashboard.</summary>
+    private void RssPage_BackRequested(object sender, EventArgs e)
+    {
+        RssPage.Visibility = Visibility.Collapsed;
+        MainLayoutGrid.Visibility = Visibility.Visible;
+        HeaderBar.Visibility = Visibility.Visible;
+        App.IslandController.EndAwake();
+    }
+
+    /// <summary>STEP 7: Close collapses the whole island back to the pill.
+    /// The dashboard surfaces are restored first so CollapseToPill animates
+    /// from the real dashboard — otherwise the envelope lingers as an empty
+    /// (black-on-fallback) rectangle.</summary>
+    private void RssPage_CloseRequested(object sender, EventArgs e)
+    {
+        RssPage.Visibility = Visibility.Collapsed;
+        MainLayoutGrid.Visibility = Visibility.Visible;
+        HeaderBar.Visibility = Visibility.Visible;
+        App.IslandController.EndAwake();
+        App.IslandController.CollapseToPill();
+    }
+
     private void OnIslandExpandedChanged(object? sender, bool expanded)
     {
         if (!expanded && SettingsPage.Visibility == Visibility.Visible)
@@ -1928,6 +1966,13 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         if (!expanded && FocusStatsPage.Visibility == Visibility.Visible)   // STEP 6
         {
             FocusStatsPage.Visibility = Visibility.Collapsed;
+            MainLayoutGrid.Visibility = Visibility.Visible;
+            HeaderBar.Visibility = Visibility.Visible;
+            App.IslandController.EndAwake();
+        }
+        if (!expanded && RssPage.Visibility == Visibility.Visible)          // STEP 7
+        {
+            RssPage.Visibility = Visibility.Collapsed;
             MainLayoutGrid.Visibility = Visibility.Visible;
             HeaderBar.Visibility = Visibility.Visible;
             App.IslandController.EndAwake();

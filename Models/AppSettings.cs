@@ -54,6 +54,13 @@ public static class AppSettings
     public static bool FocusHotkeyEnabled { get; private set; } = true;     // Ctrl+Alt+F start/pause
     public static int FocusDailyGoalMinutes { get; private set; } = 0;      // 0 = off
 
+    // STEP 7 (V1.1 RSS revision): sidebar collapsed state persists across restarts.
+    public static bool RssSidebarCollapsed { get; private set; } = false;
+
+    // STEP 7 (user): background auto-refresh of RSS feeds.
+    public static bool RssAutoRefreshEnabled { get; private set; } = true;
+    public static int RssAutoRefreshMinutes { get; private set; } = 15;
+
     private sealed class AppSettingsFile
     {
         public bool StartWithWindows { get; set; }
@@ -72,6 +79,9 @@ public static class AppSettings
         public bool? FocusAutoPauseIdle { get; set; }
         public bool? FocusHotkeyEnabled { get; set; }
         public int? FocusDailyGoalMinutes { get; set; }
+        public bool? RssSidebarCollapsed { get; set; }
+        public bool? RssAutoRefreshEnabled { get; set; }
+        public int? RssAutoRefreshMinutes { get; set; }
     }
 
     /// <summary>
@@ -123,6 +133,10 @@ public static class AppSettings
             if (data.FocusHotkeyEnabled.HasValue) FocusHotkeyEnabled = data.FocusHotkeyEnabled.Value;
             if (data.FocusDailyGoalMinutes.HasValue)
                 FocusDailyGoalMinutes = Math.Max(0, data.FocusDailyGoalMinutes.Value);
+            if (data.RssSidebarCollapsed.HasValue) RssSidebarCollapsed = data.RssSidebarCollapsed.Value;
+            if (data.RssAutoRefreshEnabled.HasValue) RssAutoRefreshEnabled = data.RssAutoRefreshEnabled.Value;
+            if (data.RssAutoRefreshMinutes.HasValue)
+                RssAutoRefreshMinutes = Math.Clamp(data.RssAutoRefreshMinutes.Value, 1, 1440);
         }
         catch (Exception ex)
         {
@@ -156,6 +170,9 @@ public static class AppSettings
                 FocusAutoPauseIdle = FocusAutoPauseIdle,
                 FocusHotkeyEnabled = FocusHotkeyEnabled,
                 FocusDailyGoalMinutes = FocusDailyGoalMinutes,
+                RssSidebarCollapsed = RssSidebarCollapsed,
+                RssAutoRefreshEnabled = RssAutoRefreshEnabled,
+                RssAutoRefreshMinutes = RssAutoRefreshMinutes,
             };
             File.WriteAllText(SettingsFile, JsonSerializer.Serialize(data, SerializerOptions));
         }
@@ -302,6 +319,32 @@ public static class AppSettings
         int clamped = Math.Max(0, minutes);
         if (FocusDailyGoalMinutes == clamped) return;
         FocusDailyGoalMinutes = clamped;
+        Save();
+        Changed?.Invoke();
+    }
+
+    /// <summary>STEP 7 revision: RSS sidebar collapsed rail state.</summary>
+    public static void SetRssSidebarCollapsed(bool value)
+    {
+        if (RssSidebarCollapsed == value) return;
+        RssSidebarCollapsed = value;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public static void SetRssAutoRefreshEnabled(bool value)
+    {
+        if (RssAutoRefreshEnabled == value) return;
+        RssAutoRefreshEnabled = value;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public static void SetRssAutoRefreshMinutes(int minutes)
+    {
+        int clamped = Math.Clamp(minutes, 1, 1440);
+        if (RssAutoRefreshMinutes == clamped) return;
+        RssAutoRefreshMinutes = clamped;
         Save();
         Changed?.Invoke();
     }

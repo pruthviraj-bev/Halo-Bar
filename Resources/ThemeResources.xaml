@@ -11,6 +11,7 @@
             <SolidColorBrush x:Key="IslandBorderBrush" Color="Transparent" /> 
             <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="TextSecondaryBrush" Color="#B3FFFFFF" />
+            <SolidColorBrush x:Key="WarningBrush" Color="#FFFFA050" />
         </ResourceDictionary>
 
         <!-- Light Theme -->
@@ -19,6 +20,7 @@
             <SolidColorBrush x:Key="IslandBorderBrush" Color="Transparent" /> 
             <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FF1A1A1A" />
             <SolidColorBrush x:Key="TextSecondaryBrush" Color="#99000000" />
+            <SolidColorBrush x:Key="WarningBrush" Color="#FFB25A00" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 

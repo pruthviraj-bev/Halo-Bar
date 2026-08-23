@@ -334,12 +334,20 @@
             <TextBlock Grid.Column="0" Text="Halo Bar" FontSize="16" FontWeight="Bold"
                        Foreground="{ThemeResource TextSecondaryBrush}"
                        Margin="4,0,0,0" VerticalAlignment="Center"/>
-            <Button Grid.Column="1" Width="24" Height="24" Padding="0"
-                    Style="{StaticResource CardButtonStyle}"
-                    HorizontalAlignment="Right" VerticalAlignment="Center"
-                    Click="HomeButton_Click" ToolTipService.ToolTip="Collapse to compact view">
-                <controls:AppIcon Kind="Home" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
-            </Button>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <!-- STEP 7: RSS feed entry point (page wiring comes next). -->
+                <Button x:Name="FeedButton" Width="24" Height="24" Padding="0"
+                        Style="{StaticResource CardButtonStyle}"
+                        Click="FeedButton_Click" ToolTipService.ToolTip="RSS Feed">
+                    <controls:AppIcon Kind="Feed" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
+                </Button>
+                <Button Width="24" Height="24" Padding="0"
+                        Style="{StaticResource CardButtonStyle}"
+                        HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Click="HomeButton_Click" ToolTipService.ToolTip="Collapse to compact view">
+                    <controls:AppIcon Kind="Home" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
+                </Button>
+            </StackPanel>
         </Grid>
 
         <!-- Main layout grid -->
@@ -1003,5 +1011,16 @@
                            Height="640"
                            Visibility="Collapsed"
                            BackRequested="FocusStatsPage_BackRequested" />
+
+    <!-- STEP 7 (V1.1): RSS Feed overlay page — Settings-page architecture.
+         Home returns to the dashboard; Close collapses to the pill. -->
+    <local:RssPanel x:Name="RssPage"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"
+                    Width="620"
+                    Height="640"
+                    Visibility="Collapsed"
+                    BackRequested="RssPage_BackRequested"
+                    CloseRequested="RssPage_CloseRequested" />
 </Grid>
 </UserControl>

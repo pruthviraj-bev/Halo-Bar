@@ -85,4 +85,19 @@ public enum AppIconKind
 
     // STEP 6 (V1.1): Focus Stats entry point
     Stats,
+
+    // STEP 7 (V1.1): RSS feed entry point (Fluent broad_activity_feed)
+    Feed,
+
+    // STEP 7: article actions
+    Star,
+    OpenExternal,
+
+    // STEP 7 revision (user): smart views + read later
+    Bookmark,
+    Clock,
+    CalendarToday,
+
+    // STEP 7 (user): toggle read / unread
+    MailUnread,
 }
