@@ -123,13 +123,21 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
     }
     private string _mostUsedText = "—";
 
-    /// <summary>"Your activity today" / "…last 7 days" / "…last 30 days".</summary>
+    /// <summary>"Your screen time today" / "…last 7 days" / "…last 30 days".</summary>
     public string PeriodSubtitle
     {
         get => _periodSubtitle;
         private set { if (_periodSubtitle == value) return; _periodSubtitle = value; OnPropertyChanged(); }
     }
-    private string _periodSubtitle = "Your activity today";
+    private string _periodSubtitle = "Your screen time today";
+
+    /// <summary>"TOTAL SCREEN TIME" for Today/selected-day, "AVG SCREEN TIME" for 7D/30D.</summary>
+    public string UsageLabel
+    {
+        get => _usageLabel;
+        private set { if (_usageLabel == value) return; _usageLabel = value; OnPropertyChanged(); }
+    }
+    private string _usageLabel = "TOTAL SCREEN TIME";
 
     /// <summary>True when the filtered result set is empty (empty-state hook).</summary>
     public bool IsEmpty
@@ -147,7 +155,14 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
     public AppUsagePeriod Period
     {
         get => _period;
-        set { _period = value; OnPropertyChanged(); Refresh(); }
+        set
+        {
+            _period = value;
+            OnPropertyChanged();
+            // Use backing field to avoid double-Refresh (SelectedDay setter also calls Refresh).
+            if (_selectedDay != null) { _selectedDay = null; OnPropertyChanged(nameof(SelectedDay)); OnPropertyChanged(nameof(SelectedDayLabel)); OnPropertyChanged(nameof(HasSelectedDay)); }
+            Refresh();
+        }
     }
     private AppUsagePeriod _period = AppUsagePeriod.Today;
     private DateTime _windowStart;
@@ -167,6 +182,39 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
         set { _sortByName = value; OnPropertyChanged(); Refresh(); }
     }
     private bool _sortByName;
+
+    // ── Day selection (7D / 30D chart tap) ─────────────────────────────
+
+    private DateTime? _selectedDay;
+    /// <summary>When set, the app list is filtered to just this calendar day.</summary>
+    public DateTime? SelectedDay
+    {
+        get => _selectedDay;
+        set { _selectedDay = value; OnPropertyChanged(); OnPropertyChanged(nameof(SelectedDayLabel)); OnPropertyChanged(nameof(HasSelectedDay)); Refresh(); }
+    }
+
+    /// <summary>"Tuesday, Aug 26 — 5h 27m".</summary>
+    public string SelectedDayLabel
+    {
+        get
+        {
+            if (!_selectedDay.HasValue) return "";
+            var dayTotal = DailyBreakdown.FirstOrDefault(d => d.Date == _selectedDay.Value).Total;
+            return $"{_selectedDay.Value:dddd, MMM d} — {AppUsageRow.FormatDuration(dayTotal)}";
+        }
+    }
+
+    /// <summary>True when a specific day is selected (shows the clear-X indicator).</summary>
+    public bool HasSelectedDay => _selectedDay.HasValue;
+
+    /// <summary>Per-day totals for chart rendering. Updated each Refresh().</summary>
+    public List<(DateTime Date, double Total)> DailyBreakdown { get; private set; } = new();
+
+    /// <summary>Toggle a day selection. Tap again to deselect.</summary>
+    public void SelectDay(DateTime date)
+    {
+        SelectedDay = _selectedDay.HasValue && _selectedDay.Value.Date == date.Date ? null : date;
+    }
 
     // ── Refresh / visibility ──────────────────────────────────────────────
 
@@ -206,9 +254,9 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
         _windowStart = windowStart;
         PeriodSubtitle = Period switch
         {
-            AppUsagePeriod.Days7 => "Your activity, last 7 days",
-            AppUsagePeriod.Days30 => "Your activity, last 30 days",
-            _ => "Your activity today",
+            AppUsagePeriod.Days7 => "Your screen time, last 7 days",
+            AppUsagePeriod.Days30 => "Your screen time, last 30 days",
+            _ => "Your screen time today",
         };
 
         // Sessions never cross midnight (the engine splits them), so the
@@ -216,38 +264,105 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
         var seconds = new Dictionary<string, double>();
         var names = new Dictionary<string, string>();
 
-        void Accumulate(string appId, string displayName, double duration)
-        {
-            seconds[appId] = seconds.TryGetValue(appId, out var s) ? s + duration : duration;
-            names[appId] = displayName;
-        }
-
         foreach (var r in _service.Records)
         {
             if (r.StartTime < windowStart) continue;
             if (!MatchesSearch(r.AppId, r.DisplayName)) continue;
-            Accumulate(r.AppId, r.DisplayName, r.DurationSeconds);
+            seconds[r.AppId] = seconds.TryGetValue(r.AppId, out var s) ? s + r.DurationSeconds : r.DurationSeconds;
+            names[r.AppId] = r.DisplayName;
         }
 
         // Fold in the in-flight session so the current app grows live.
         var open = _service.CurrentSession;
         if (open != null && open.StartTime >= windowStart && MatchesSearch(open.AppId, open.DisplayName))
-            Accumulate(open.AppId, open.DisplayName, open.DurationSeconds);
+        {
+            seconds[open.AppId] = seconds.TryGetValue(open.AppId, out var s) ? s + open.DurationSeconds : open.DurationSeconds;
+            names[open.AppId] = open.DisplayName;
+        }
 
-        var ordered = seconds
-            .OrderByDescending(kv => kv.Value)
-            .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (SortByName)
-            ordered = ordered.OrderBy(kv => names[kv.Key], StringComparer.OrdinalIgnoreCase).ToList();
+        // ── Compute daily breakdown for the chart ──────────────────────
+        var allDayRecords = _service.Records.Where(r => r.StartTime >= windowStart).ToList();
+        var perDay = allDayRecords.GroupBy(r => r.StartTime.Date)
+            .ToDictionary(g => g.Key, g => g.Sum(r => r.DurationSeconds));
+        int dayCount = Period == AppUsagePeriod.Today ? 1
+            : Period == AppUsagePeriod.Days7 ? 7 : 30;
+        var breakdown = new List<(DateTime Date, double Total)>();
+        for (int i = 0; i < dayCount; i++)
+        {
+            var date = now.Date.AddDays(-(dayCount - 1 - i));
+            breakdown.Add((date, perDay.TryGetValue(date, out var t) ? t : 0));
+        }
+        DailyBreakdown = breakdown;
 
-        double maxSeconds = ordered.Count > 0 ? ordered.Max(kv => kv.Value) : 0;
-        double total = ordered.Sum(kv => kv.Value);
+        // ── Filter to selected day if set (7D / 30D chart tap) ─────────
+        if (SelectedDay.HasValue)
+        {
+            var sel = SelectedDay.Value.Date;
+            var daySeconds = new Dictionary<string, double>();
+            var dayNames = new Dictionary<string, string>();
+            foreach (var r in _service.Records)
+            {
+                if (r.StartTime.Date != sel) continue;
+                if (!MatchesSearch(r.AppId, r.DisplayName)) continue;
+                daySeconds[r.AppId] = daySeconds.TryGetValue(r.AppId, out var ds) ? ds + r.DurationSeconds : r.DurationSeconds;
+                dayNames[r.AppId] = r.DisplayName;
+            }
+            if (open != null && open.StartTime.Date == sel && MatchesSearch(open.AppId, open.DisplayName))
+            {
+                daySeconds[open.AppId] = daySeconds.TryGetValue(open.AppId, out var ds) ? ds + open.DurationSeconds : open.DurationSeconds;
+                dayNames[open.AppId] = open.DisplayName;
+            }
 
-        ReconcileRows(ordered, names, maxSeconds, TopCount);
+            var dayOrdered = daySeconds
+                .OrderByDescending(kv => kv.Value)
+                .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            double dayMax = dayOrdered.Count > 0 ? dayOrdered.Max(kv => kv.Value) : 0;
+            double dayTotal = dayOrdered.Sum(kv => kv.Value);
 
-        TotalText = AppUsageRow.FormatDuration(total);
-        MostUsedText = ordered.Count > 0 ? names[ordered[0].Key] : "-";
+            ReconcileRows(dayOrdered, dayNames, dayMax, 20);
+            TotalText = AppUsageRow.FormatDuration(dayTotal);
+            MostUsedText = dayOrdered.Count > 0 ? dayNames[dayOrdered[0].Key] : "-";
+            UsageLabel = "TOTAL SCREEN TIME";
+        }
+        else
+        {
+            var ordered = seconds
+                .OrderByDescending(kv => kv.Value)
+                .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (SortByName)
+                ordered = ordered.OrderBy(kv => names[kv.Key], StringComparer.OrdinalIgnoreCase).ToList();
+
+            double maxSeconds = ordered.Count > 0 ? ordered.Max(kv => kv.Value) : 0;
+            double total = ordered.Sum(kv => kv.Value);
+
+            ReconcileRows(ordered, names, maxSeconds, TopCount);
+            MostUsedText = ordered.Count > 0 ? names[ordered[0].Key] : "-";
+
+            // For multi-day periods, show daily average over completed days only
+            // (exclude today — it's still in progress and drags the avg down).
+            if (Period is AppUsagePeriod.Days7 or AppUsagePeriod.Days30)
+            {
+                var completedDays = breakdown.Where(d => d.Date.Date < now.Date && d.Total > 0).ToList();
+                if (completedDays.Count > 0)
+                {
+                    var avg = completedDays.Sum(d => d.Total) / completedDays.Count;
+                    TotalText = AppUsageRow.FormatDuration(avg);
+                }
+                else
+                {
+                    TotalText = "—";
+                }
+                UsageLabel = "AVG SCREEN TIME";
+            }
+            else
+            {
+                TotalText = AppUsageRow.FormatDuration(total);
+                UsageLabel = "TOTAL SCREEN TIME";
+            }
+        }
+
         IsEmpty = Rows.Count == 0;
         UpdateHasWebsites();
         RepopulateExpandedSubRows();

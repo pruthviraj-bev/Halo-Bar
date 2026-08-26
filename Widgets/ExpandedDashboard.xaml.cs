@@ -2770,93 +2770,175 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
             Composer.OpenForEdit(item);
     }
 
-    // == Page 3: Usage stats graph ==
+    // == Page 3: Usage chart + period pills ==
 
-    private bool _usageStatsOpen;
-    private string _usageStatsRange = "7D";
-    private static readonly Dictionary<string, int> RangeDays = new()
+    private void UsagePill_Click(object sender, RoutedEventArgs e)
     {
-        ["Today"] = 1, ["7D"] = 7, ["30D"] = 30, ["90D"] = 90, ["All"] = 3650,
-    };
-
-    private void UsageStats_Click(object sender, RoutedEventArgs e)
-    {
-        _usageStatsOpen = !_usageStatsOpen;
-        UsageNormalView.Visibility = _usageStatsOpen ? Visibility.Collapsed : Visibility.Visible;
-        UsageStatsView.Visibility = _usageStatsOpen ? Visibility.Visible : Visibility.Collapsed;
-        if (_usageStatsOpen) RenderUsageStats();
+        if (sender is Button b && b.Tag is string tag)
+        {
+            Usage.Period = tag switch
+            {
+                "7D" => AppUsagePeriod.Days7,
+                "30D" => AppUsagePeriod.Days30,
+                _ => AppUsagePeriod.Today,
+            };
+            UpdatePeriodPills();
+            RenderChart();
+        }
     }
 
-    private void UsageStatsBack_Click(object sender, RoutedEventArgs e)
-    {
-        _usageStatsOpen = false;
-        UsageNormalView.Visibility = Visibility.Visible;
-        UsageStatsView.Visibility = Visibility.Collapsed;
-    }
-
-    private void UsageStatsRange_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button b && b.Tag is string tag) _usageStatsRange = tag;
-        UpdateStatsRangePills();
-        RenderUsageStats();
-    }
-
-    private void UpdateStatsRangePills()
+    private void UpdatePeriodPills()
     {
         var active = (Brush)Application.Current.Resources["AccentBrush"];
         var idle = (Brush)Application.Current.Resources["TextSecondaryBrush"];
-        UsageStatsToday.Foreground = _usageStatsRange == "Today" ? active : idle;
-        UsageStats7D.Foreground = _usageStatsRange == "7D" ? active : idle;
-        UsageStats30D.Foreground = _usageStatsRange == "30D" ? active : idle;
-        UsageStats90D.Foreground = _usageStatsRange == "90D" ? active : idle;
-        UsageStatsAll.Foreground = _usageStatsRange == "All" ? active : idle;
+        UsagePillToday.Foreground = Usage.Period == AppUsagePeriod.Today ? active : idle;
+        UsagePill7D.Foreground = Usage.Period == AppUsagePeriod.Days7 ? active : idle;
+        UsagePill30D.Foreground = Usage.Period == AppUsagePeriod.Days30 ? active : idle;
     }
 
-    private void RenderUsageStats()
+    /// <summary>
+    /// Builds the chart inside UsageChartArea: vertical bars for 7D/30D
+    /// (tappable to filter the app list to a single day), horizontal
+    /// stacked proportion bar for Today.
+    /// </summary>
+    internal void RenderChart()
     {
-        int days = RangeDays.GetValueOrDefault(_usageStatsRange, 7);
-        var cutoff = DateTime.Now.Date.AddDays(-days + 1);
-        var now = DateTime.Now;
-        var rangeRecords = App.AppUsageService.Records.Where(r => r.StartTime.Date >= cutoff).ToList();
-        var daily = rangeRecords.GroupBy(r => r.StartTime.Date)
-            .Select(g => new { Date = g.Key, Total = g.Sum(r => r.DurationSeconds) })
-            .OrderBy(d => d.Date).ToDictionary(d => d.Date, d => d.Total);
-        int barCount = _usageStatsRange == "All" ? Math.Max(daily.Count, 1) : days;
-        var allDays = new List<(DateTime Date, double Total)>();
-        for (int i = 0; i < barCount; i++)
-        {
-            var date = now.Date.AddDays(-(barCount - 1 - i));
-            allDays.Add((date, daily.TryGetValue(date, out var t) ? t : 0));
-        }
-        double max = allDays.Count > 0 ? allDays.Max(d => d.Total) : 0;
-        double grandTotal = allDays.Sum(d => d.Total);
-        UsageBarChart.Children.Clear();
-        UsageBarChart.ColumnDefinitions.Clear();
+        UsageChartArea.Children.Clear();
+        UsageChartArea.ColumnDefinitions.Clear();
+        var breakdown = Usage.DailyBreakdown;
+        if (breakdown.Count == 0) return;
+
+        double max = breakdown.Max(d => d.Total);
         var accent = (Brush)Application.Current.Resources["AccentBrush"];
         var muted = (Brush)Application.Current.Resources["Semantic.Surface.Raised"];
         var labelBrush = (Brush)Application.Current.Resources["TextSecondaryBrush"];
-        double barMaxH = 100;
-        for (int i = 0; i < allDays.Count; i++)
+
+        // ── Today: horizontal stacked proportion bar ───────────────────
+        if (Usage.Period == AppUsagePeriod.Today)
         {
-            var (date, total) = allDays[i];
-            UsageBarChart.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var container = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
-            double barH = max > 0 ? Math.Max((total / max) * barMaxH, 3) : 3;
-            var bar = new Border { CornerRadius = new CornerRadius(2, 2, 0, 0), Height = barH, Background = total > 0 ? accent : muted, VerticalAlignment = VerticalAlignment.Bottom };
-            container.Children.Add(bar);
-            container.Children.Add(new TextBlock { Text = barCount <= 7 ? date.ToString("ddd") : date.ToString("d"), FontSize = 8, Foreground = labelBrush, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) });
-            Grid.SetColumn(container, i);
-            UsageBarChart.Children.Add(container);
+            var todayRecords = App.AppUsageService.Records
+                .Where(r => r.StartTime.Date == DateTime.Now.Date)
+                .GroupBy(r => r.AppId)
+                .Select(g => new { AppId = g.Key, Name = g.First().DisplayName, Total = g.Sum(r => r.DurationSeconds) })
+                .ToDictionary(a => a.AppId, a => (a.Name, a.Total));
+
+            // Fold in the in-flight session so the current app grows live.
+            var open = App.AppUsageService.CurrentSession;
+            if (open != null && open.StartTime.Date == DateTime.Now.Date)
+            {
+                if (todayRecords.TryGetValue(open.AppId, out var existing))
+                    todayRecords[open.AppId] = (existing.Name, existing.Total + open.DurationSeconds);
+                else
+                    todayRecords[open.AppId] = (open.DisplayName, open.DurationSeconds);
+            }
+
+            var dayRecords = todayRecords.Values
+                .OrderByDescending(a => a.Total)
+                .Take(6)
+                .ToList();
+            double dayTotal = dayRecords.Sum(a => a.Total);
+            if (dayTotal <= 0) return;
+
+            var colors = new[] {
+                (Brush)Application.Current.Resources["AccentBrush"],
+                new SolidColorBrush(Windows.UI.Color.FromArgb(255, 45, 212, 191)),
+                new SolidColorBrush(Windows.UI.Color.FromArgb(255, 167, 139, 250)),
+                new SolidColorBrush(Windows.UI.Color.FromArgb(255, 96, 165, 250)),
+                new SolidColorBrush(Windows.UI.Color.FromArgb(255, 74, 222, 128)),
+                new SolidColorBrush(Windows.UI.Color.FromArgb(255, 244, 114, 182)),
+            };
+
+            for (int i = 0; i < dayRecords.Count; i++)
+                UsageChartArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(dayRecords[i].Total / dayTotal, GridUnitType.Star) });
+            UsageChartArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Auto) });
+
+            for (int i = 0; i < dayRecords.Count; i++)
+            {
+                var bar = new Border
+                {
+                    CornerRadius = i == 0 ? new CornerRadius(4, 0, 0, 4) : i == dayRecords.Count - 1 ? new CornerRadius(0, 4, 4, 0) : new CornerRadius(0),
+                    Background = colors[i % colors.Length],
+                    Height = 16,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 1, 0),
+                };
+                ToolTipService.SetToolTip(bar, $"{dayRecords[i].Name}: {AppUsageRow.FormatDuration(dayRecords[i].Total)}");
+                Grid.SetColumn(bar, i);
+                UsageChartArea.Children.Add(bar);
+            }
+            // trailing label
+            var totalLabel = new TextBlock
+            {
+                Text = AppUsageRow.FormatDuration(dayTotal),
+                FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = labelBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0),
+            };
+            Grid.SetColumn(totalLabel, dayRecords.Count);
+            UsageChartArea.Children.Add(totalLabel);
+            return;
         }
-        UsageStatsPeriodTotal.Text = AppUsageRow.FormatDuration(grandTotal);
-        var appUsage = rangeRecords.GroupBy(r => r.AppId)
-            .Select(g => new { AppId = g.Key, Name = g.First().DisplayName, Icon = g.First().Icon, Total = g.Sum(r => r.DurationSeconds) })
-            .OrderByDescending(a => a.Total).ToList();
-        UsageStatsAppList.ItemsSource = appUsage;
-        UsageStatsAppCount.Text = appUsage.Count > 0 ? appUsage.Count + " apps" : "";
+
+        // ── 7D / 30D: vertical bars, one per day ──────────────────────
+        int barCount = breakdown.Count;
+        for (int i = 0; i < barCount; i++)
+            UsageChartArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        double barMaxH = 60;
+        var selectedDate = Usage.SelectedDay?.Date;
+        bool anySelected = selectedDate.HasValue;
+
+        for (int i = 0; i < barCount; i++)
+        {
+            var (date, total) = breakdown[i];
+            bool isSelected = anySelected && date.Date == selectedDate.Value.Date;
+            double barH = max > 0 ? Math.Max((total / max) * barMaxH, 3) : 3;
+
+            var barBrush = isSelected ? accent : total > 0 ? accent : muted;
+            var barOpacity = isSelected ? 1.0 : (total > 0 ? 0.7 : 0.3);
+
+            var container = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
+
+            // Tap-to-select day
+            var tapBorder = new Border
+            {
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
+                Padding = new Thickness(2, 0, 2, 0),
+            };
+            var tapBar = new Border
+            {
+                CornerRadius = new CornerRadius(2, 2, 0, 0),
+                Height = barH,
+                Background = barBrush,
+                Opacity = barOpacity,
+                VerticalAlignment = VerticalAlignment.Bottom,
+            };
+            var tappedDay = date;
+            tapBar.Tapped += (_, _) => { Usage.SelectDay(tappedDay); RenderChart(); };
+            tapBorder.Child = tapBar;
+            container.Children.Add(tapBorder);
+
+            var labelText = barCount <= 7 ? date.ToString("ddd") : date.Day.ToString();
+            container.Children.Add(new TextBlock
+            {
+                Text = labelText,
+                FontSize = barCount <= 7 ? 8 : 7,
+                Foreground = isSelected ? accent : labelBrush,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 2, 0, 0),
+                FontWeight = isSelected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+            });
+            Grid.SetColumn(container, i);
+            UsageChartArea.Children.Add(container);
+        }
     }
 
-    private void UsageStatsBack_Click2(object sender, RoutedEventArgs e) { }
+    private void ClearDaySelection_Click(object sender, RoutedEventArgs e)
+    {
+        Usage.SelectedDay = null;
+        RenderChart();
+    }
 
     private void UsageExpand_Click(object sender, RoutedEventArgs e)
     {
@@ -2915,6 +2997,7 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         AnimateX(Page3Transform, PAGE_WIDTH * (2 - index));
         Usage.SetVisible(index == 2);
         UpdatePagerDots();
+        if (index == 2) { UpdatePeriodPills(); RenderChart(); }
     }
 
     private void AnimateX(TranslateTransform t, double to)

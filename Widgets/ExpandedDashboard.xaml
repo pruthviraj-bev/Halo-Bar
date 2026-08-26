@@ -1146,27 +1146,33 @@
                     <StackPanel VerticalAlignment="Center" Spacing="2">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <controls:AppIcon Kind="Stats" Width="14" Height="14" Fill="{ThemeResource AccentBrush}"/>
-                            <TextBlock Text="APP USAGE" FontSize="12" FontWeight="Bold" Foreground="{ThemeResource TextSecondaryBrush}" CharacterSpacing="50"/>
+                            <TextBlock Text="SCREEN TIME" FontSize="12" FontWeight="Bold" Foreground="{ThemeResource TextSecondaryBrush}" CharacterSpacing="50"/>
                         </StackPanel>
                         <TextBlock Text="{x:Bind Usage.PeriodSubtitle, Mode=OneWay}" FontSize="10"
                                    Foreground="{ThemeResource TextSecondaryBrush}" Opacity="0.8" Margin="20,0,0,0"/>
                     </StackPanel>
-                    <Button HorizontalAlignment="Right" VerticalAlignment="Center"
-                            Background="Transparent" BorderThickness="0" Padding="6"
-                            Click="UsageStats_Click" ToolTipService.ToolTip="Usage stats graph">
-                        <controls:AppIcon Kind="Stats" Width="16" Height="16" Fill="{ThemeResource AccentBrush}"/>
-                    </Button>
                 </Grid>
             </controls:WidgetCard.HeaderContent>
             <controls:WidgetCard.BodyContent>
                 <Grid Margin="4">
 
-                    <!-- ═══ Normal usage view ═══ -->
-                    <Grid x:Name="UsageNormalView" RowDefinitions="Auto,Auto,*,Auto">
-                        <!-- Total usage (left) + most used (right) -->
-                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="2,0,2,12">
+                    <!-- ═══ Single integrated usage view ═══ -->
+                    <Grid x:Name="UsageNormalView" RowDefinitions="Auto,Auto,Auto,Auto,Auto,*">
+
+                        <!-- Row 0: Period pills -->
+                        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6" Margin="0,2,0,6">
+                            <Button x:Name="UsagePillToday" Style="{StaticResource ClipFilterToggleStyle}"
+                                    Padding="10,4" Content="Today" Tag="Today" Click="UsagePill_Click"/>
+                            <Button x:Name="UsagePill7D" Style="{StaticResource ClipFilterToggleStyle}"
+                                    Padding="10,4" Content="7D" Tag="7D" Click="UsagePill_Click"/>
+                            <Button x:Name="UsagePill30D" Style="{StaticResource ClipFilterToggleStyle}"
+                                    Padding="10,4" Content="30D" Tag="30D" Click="UsagePill_Click"/>
+                        </StackPanel>
+
+                        <!-- Row 1: Total usage + most used -->
+                        <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="2,0,2,8">
                             <StackPanel Grid.Column="0" Spacing="2">
-                                <TextBlock Text="TOTAL USAGE" FontSize="10" CharacterSpacing="60"
+                                <TextBlock Text="{x:Bind Usage.UsageLabel, Mode=OneWay}" FontSize="10" CharacterSpacing="60"
                                            Foreground="{ThemeResource TextSecondaryBrush}"/>
                                 <TextBlock Text="{x:Bind Usage.TotalText, Mode=OneWay}" Style="{StaticResource Type.LargeNumber}"
                                            Foreground="{ThemeResource TextPrimaryBrush}"/>
@@ -1179,13 +1185,32 @@
                             </StackPanel>
                         </Grid>
 
-                        <!-- Search -->
-                        <TextBox Grid.Row="1" x:Name="UsageSearchBox" Style="{StaticResource FocusGlassInputStyle}"
-                                 PlaceholderText="Search apps" Height="34" FontSize="12" Padding="12,7"
-                                 TextChanged="UsageSearch_TextChanged" Margin="0,0,0,10"/>
+                        <!-- Row 2: Chart area (populated in code-behind) -->
+                        <Grid Grid.Row="2" x:Name="UsageChartArea" Height="70" Margin="0,0,0,6"/>
 
+                        <!-- Row 3: Selected day indicator (shown when a day bar is tapped) -->
+                        <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8"
+                                    Visibility="{x:Bind Usage.HasSelectedDay, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <Border Background="{ThemeResource Semantic.Surface.Raised}" CornerRadius="6" Padding="8,3">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="{x:Bind Usage.SelectedDayLabel, Mode=OneWay}" FontSize="11"
+                                               Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                    <Button Width="18" Height="18" Padding="0" Background="Transparent" BorderThickness="0"
+                                            Click="ClearDaySelection_Click" ToolTipService.ToolTip="Show all days">
+                                        <controls:AppIcon Kind="Dismiss" Width="10" Height="10" Fill="{ThemeResource TextSecondaryBrush}"/>
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- Row 4: Search -->
+                        <TextBox Grid.Row="4" x:Name="UsageSearchBox" Style="{StaticResource FocusGlassInputStyle}"
+                                 PlaceholderText="Search apps" Height="34" FontSize="12" Padding="12,7"
+                                 TextChanged="UsageSearch_TextChanged" Margin="0,0,0,6"/>
+
+                        <!-- Row 5: App list + empty state -->
                         <!-- Application rows -->
-                        <ScrollViewer Grid.Row="2" VerticalAlignment="Stretch" VerticalScrollBarVisibility="Auto"
+                        <ScrollViewer Grid.Row="5" VerticalAlignment="Stretch" VerticalScrollBarVisibility="Auto"
                                       Padding="0,0,6,4" Template="{StaticResource HaloScrollViewerTemplate}"
                                       Visibility="{x:Bind Usage.IsEmpty, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
                             <ItemsControl x:Name="UsageList" ItemsSource="{x:Bind Usage.Rows}" Margin="0,0,0,4">
@@ -1263,7 +1288,7 @@
                         </ScrollViewer>
 
                         <!-- Empty state -->
-                        <StackPanel Grid.Row="2" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        <StackPanel Grid.Row="5" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center"
                                     Visibility="{x:Bind Usage.IsEmpty, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
                             <controls:AppIcon Kind="Stats" Width="28" Height="28" Opacity="0.55"
                                               Fill="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
@@ -1273,87 +1298,6 @@
                                        FontSize="11" Foreground="{ThemeResource TextSecondaryBrush}"
                                        HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="240" TextAlignment="Center"/>
                         </StackPanel>
-
-                        <!-- View details (muted placeholder, V1) -->
-                        <TextBlock Grid.Row="3" Text="View details →" FontSize="11" Opacity="0.5"
-                                   Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Right"
-                                   Margin="0,6,4,0"/>
-                    </Grid>
-
-                    <!-- ═══ Stats graph view (two equal rows) ═══ -->
-                    <Grid x:Name="UsageStatsView" RowDefinitions="*,*" Margin="2,0,2,0"
-                          Visibility="Collapsed">
-
-                        <!-- ═══ TOP: Bar chart with filters ═══ -->
-                        <Grid Grid.Row="0" RowDefinitions="Auto,Auto,*" Margin="0,4,0,0">
-                            <!-- Filter pills + back -->
-                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
-                                    <Button x:Name="UsageStatsToday" Style="{StaticResource ClipFilterToggleStyle}"
-                                            Padding="10,4" Content="Today" Tag="Today" Click="UsageStatsRange_Click"/>
-                                    <Button x:Name="UsageStats7D" Style="{StaticResource ClipFilterToggleStyle}"
-                                            Padding="10,4" Content="7D" Tag="7D" Click="UsageStatsRange_Click"/>
-                                    <Button x:Name="UsageStats30D" Style="{StaticResource ClipFilterToggleStyle}"
-                                            Padding="10,4" Content="30D" Tag="30D" Click="UsageStatsRange_Click"/>
-                                    <Button x:Name="UsageStats90D" Style="{StaticResource ClipFilterToggleStyle}"
-                                            Padding="10,4" Content="90D" Tag="90D" Click="UsageStatsRange_Click"/>
-                                    <Button x:Name="UsageStatsAll" Style="{StaticResource ClipFilterToggleStyle}"
-                                            Padding="10,4" Content="All" Tag="All" Click="UsageStatsRange_Click"/>
-                                </StackPanel>
-                                <Button Grid.Column="1" Style="{StaticResource ClipFilterToggleStyle}"
-                                        Padding="8,4" Click="UsageStatsBack_Click" ToolTipService.ToolTip="Back to apps">
-                                    <controls:AppIcon Kind="Dismiss" Width="12" Height="12" Fill="{ThemeResource TextSecondaryBrush}"/>
-                                </Button>
-                            </Grid>
-
-                            <!-- Period total -->
-                            <TextBlock Grid.Row="1" x:Name="UsageStatsPeriodTotal" FontSize="20" FontWeight="SemiBold"
-                                       Foreground="{ThemeResource TextPrimaryBrush}" Margin="0,0,0,8"/>
-
-                            <!-- Bar chart -->
-                            <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled"
-                                          VerticalScrollBarVisibility="Disabled" VerticalAlignment="Bottom">
-                                <Grid x:Name="UsageBarChart" Height="120" VerticalAlignment="Bottom"/>
-                            </ScrollViewer>
-                        </Grid>
-
-                        <!-- ═══ BOTTOM: Apps used (descending by usage) ═══ -->
-                        <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="0,14,0,0">
-                            <Border Grid.Row="0" Height="1" Background="{StaticResource Semantic.Border.Subtle}" Margin="0,0,0,8"/>
-                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
-                                <TextBlock Grid.Column="0" Text="APPS USED" FontSize="10" CharacterSpacing="60"
-                                           Foreground="{ThemeResource TextSecondaryBrush}"/>
-                                <TextBlock x:Name="UsageStatsAppCount" FontSize="10" Opacity="0.6"
-                                           Foreground="{ThemeResource TextSecondaryBrush}"/>
-                            </Grid>
-                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                                          Padding="0,0,6,0" Template="{StaticResource HaloScrollViewerTemplate}">
-                                <ItemsControl x:Name="UsageStatsAppList">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:AppUsageRow">
-                                            <Grid ColumnDefinitions="Auto,*,Auto" Height="30" VerticalAlignment="Center" ColumnSpacing="10">
-                                                <Border Grid.Column="0" Width="24" Height="24" CornerRadius="6"
-                                                        Background="#12FFFFFF" VerticalAlignment="Center">
-                                                    <Grid>
-                                                        <Image Source="{x:Bind Icon, Mode=OneWay}" Stretch="Uniform" Margin="2"
-                                                               Visibility="{x:Bind Icon, Mode=OneWay, Converter={StaticResource NullToVisibilityConverter}}"/>
-                                                        <TextBlock Text="{x:Bind Initial}" FontSize="10" FontWeight="SemiBold"
-                                                                   Foreground="{ThemeResource AccentBrush}"
-                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                                   Visibility="{x:Bind Icon, Mode=OneWay, Converter={StaticResource NullToVisibilityInverseConverter}}"/>
-                                                    </Grid>
-                                                </Border>
-                                                <TextBlock Grid.Column="1" Text="{x:Bind DisplayName}" FontSize="12"
-                                                           Foreground="{ThemeResource TextPrimaryBrush}"
-                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                                                <TextBlock Grid.Column="2" Text="{x:Bind DurationText, Mode=OneWay}" FontSize="11"
-                                                           Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center"/>
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </ScrollViewer>
-                        </Grid>
                     </Grid>
                 </Grid>
             </controls:WidgetCard.BodyContent>
