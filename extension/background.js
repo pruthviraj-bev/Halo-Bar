@@ -16,13 +16,10 @@ function connectToHost() {
     port.onDisconnect.addListener(() => {
       connected = false;
       port = null;
-      // Reconnect after a short delay.
       setTimeout(connectToHost, 3000);
     });
 
-    port.onMessage.addListener((message) => {
-      // Host can send acknowledgments or commands here.
-    });
+    port.onMessage.addListener(() => {});
   } catch (e) {
     connected = false;
     port = null;
@@ -41,6 +38,41 @@ function sendToHost(data) {
   }
 }
 
+// ── Browser detection ────────────────────────────────────────────────────
+// Detected once at startup and cached.
+
+let browserName = "chrome"; // default
+
+async function initBrowserDetection() {
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes("edg/")) { browserName = "edge"; return; }
+  if (ua.includes("opr/") || ua.includes("opera")) { browserName = "opera"; return; }
+  if (ua.includes("vivaldi")) { browserName = "vivaldi"; return; }
+  // Brave strips "brave" from UA. Check multiple signals:
+  // 1. navigator.brave object exists (Brave injects it even in service workers)
+  // 2. chrome.runtime.getBrowserInfo() reports "Brave"
+  try {
+    if (navigator.brave) {
+      browserName = "brave";
+      return;
+    }
+  } catch {}
+  try {
+    const info = await chrome.runtime.getBrowserInfo();
+    if (info && info.name && info.name.toLowerCase().includes("brave")) {
+      browserName = "brave";
+      return;
+    }
+  } catch {}
+  // Fallback: check if window.chrome has Brave-specific properties
+  try {
+    if (window.chrome && window.chrome.brave) {
+      browserName = "brave";
+      return;
+    }
+  } catch {}
+}
+
 // ── Tab tracking ─────────────────────────────────────────────────────────
 
 function extractDomain(url) {
@@ -54,35 +86,13 @@ function extractDomain(url) {
   }
 }
 
-let detectedBrowser = null;
-
-async function detectBrowser() {
-  if (detectedBrowser) return detectedBrowser;
-  const ua = navigator.userAgent.toLowerCase();
-  if (ua.includes("edg/")) { detectedBrowser = "edge"; return detectedBrowser; }
-  if (ua.includes("opr/") || ua.includes("opera")) { detectedBrowser = "opera"; return detectedBrowser; }
-  if (ua.includes("vivaldi")) { detectedBrowser = "vivaldi"; return detectedBrowser; }
-  // Brave strips "brave" from UA — check navigator.brave instead.
-  try {
-    if (navigator.brave && await navigator.brave.isBrave()) {
-      detectedBrowser = "brave";
-      return detectedBrowser;
-    }
-  } catch {}
-  detectedBrowser = "chrome";
-  return detectedBrowser;
-}
-
-// Detect browser on load (async, but cached after first call).
-detectBrowser();
-
-async function reportTab(tab) {
+function reportTab(tab) {
   if (!tab || !tab.url || !tab.active) return;
 
-  // Skip chrome://, edge://, about: pages.
   const url = tab.url;
   if (url.startsWith("chrome://") || url.startsWith("edge://") ||
-      url.startsWith("about:") || url.startsWith("chrome-extension://") ||
+      url.startsWith("brave://") || url.startsWith("about:") ||
+      url.startsWith("chrome-extension://") ||
       url.startsWith("file://") || url.startsWith("data:")) {
     return;
   }
@@ -90,17 +100,15 @@ async function reportTab(tab) {
   const domain = extractDomain(url);
   if (!domain || domain.length < 2) return;
 
-  const browser = await detectBrowser();
   sendToHost({
     domain: domain,
-    browser: browser,
+    browser: browserName,
     timestamp: Date.now()
   });
 }
 
 // ── Event listeners ──────────────────────────────────────────────────────
 
-// Tab activated (user switches tabs).
 chrome.tabs.onActivated.addListener(async (activeInfo) => {
   try {
     const tab = await chrome.tabs.get(activeInfo.tabId);
@@ -108,17 +116,14 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
   } catch {}
 });
 
-// Tab updated (navigation, page load).
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" || changeInfo.url) {
-    // Only report if this tab is active.
     if (tab.active) {
       reportTab(tab);
     }
   }
 });
 
-// Window focus changed — report the active tab of the newly focused window.
 chrome.windows.onFocusChanged.addListener(async (windowId) => {
   if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   try {
@@ -127,11 +132,12 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
   } catch {}
 });
 
-// ── Start connection ─────────────────────────────────────────────────────
+// ── Start ────────────────────────────────────────────────────────────────
 
-connectToHost();
-
-// Report the current active tab on startup.
-chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-  if (tabs[0]) reportTab(tabs[0]);
-});
+(async () => {
+  await initBrowserDetection();
+  connectToHost();
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    if (tabs[0]) reportTab(tabs[0]);
+  });
+})();
