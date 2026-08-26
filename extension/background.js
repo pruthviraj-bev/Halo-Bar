@@ -54,18 +54,29 @@ function extractDomain(url) {
   }
 }
 
-function getBrowserName() {
-  // Detect browser from user agent or runtime info.
+let detectedBrowser = null;
+
+async function detectBrowser() {
+  if (detectedBrowser) return detectedBrowser;
   const ua = navigator.userAgent.toLowerCase();
-  if (ua.includes("edg/")) return "edge";
-  if (ua.includes("brave")) return "brave";
-  if (ua.includes("opr/") || ua.includes("opera")) return "opera";
-  if (ua.includes("vivaldi")) return "vivaldi";
-  if (ua.includes("arc")) return "arc";
-  return "chrome";
+  if (ua.includes("edg/")) { detectedBrowser = "edge"; return detectedBrowser; }
+  if (ua.includes("opr/") || ua.includes("opera")) { detectedBrowser = "opera"; return detectedBrowser; }
+  if (ua.includes("vivaldi")) { detectedBrowser = "vivaldi"; return detectedBrowser; }
+  // Brave strips "brave" from UA — check navigator.brave instead.
+  try {
+    if (navigator.brave && await navigator.brave.isBrave()) {
+      detectedBrowser = "brave";
+      return detectedBrowser;
+    }
+  } catch {}
+  detectedBrowser = "chrome";
+  return detectedBrowser;
 }
 
-function reportTab(tab) {
+// Detect browser on load (async, but cached after first call).
+detectBrowser();
+
+async function reportTab(tab) {
   if (!tab || !tab.url || !tab.active) return;
 
   // Skip chrome://, edge://, about: pages.
@@ -79,9 +90,10 @@ function reportTab(tab) {
   const domain = extractDomain(url);
   if (!domain || domain.length < 2) return;
 
+  const browser = await detectBrowser();
   sendToHost({
     domain: domain,
-    browser: getBrowserName(),
+    browser: browser,
     timestamp: Date.now()
   });
 }
