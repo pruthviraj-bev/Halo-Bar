@@ -154,7 +154,7 @@ public sealed class WebsiteUsageService
         }
 
         var domain = update.Value.Domain;
-        var browser = update.Value.Browser;
+        var browser = NormalizeBrowserName(update.Value.Browser);
 
         // Midnight split.
         if (_openDomain.Length > 0 && _openDate != now.Date)
@@ -272,4 +272,15 @@ public sealed class WebsiteUsageService
         var ts = TimeSpan.FromSeconds(Math.Max(0, seconds));
         return ts.TotalHours >= 1 ? $"{(int)ts.TotalHours}h {ts.Minutes:D2}m" : $"{ts.Minutes}m {ts.Seconds:D2}s";
     }
+
+    /// <summary>
+    /// Maps browser names from the extension ("edge", "chrome") to the
+    /// process names used by AppUsageService ("msedge", "chrome") so the
+    /// website drill-down can match website records to browser rows.
+    /// </summary>
+    private static string NormalizeBrowserName(string browser) => browser.ToLowerInvariant() switch
+    {
+        "edge" => "msedge",
+        _ => browser
+    };
 }
