@@ -2836,7 +2836,7 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
                 .OrderByDescending(a => a.Total)
                 .Take(6)
                 .ToList();
-            double dayTotal = dayRecords.Sum(a => a.Total);
+            double dayTotal = todayRecords.Values.Sum(a => a.Total);
             if (dayTotal <= 0) return;
 
             var colors = new[] {
@@ -3030,10 +3030,11 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
 
     private void UpdatePagerDots()
     {
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
         for (int i = 0; i < PagerDots.Children.Count; i++)
         {
             if (PagerDots.Children[i] is Button b)
-                b.Background = (Brush)(i == _currentPageIndex ? Resources["PagerDotSelectedBrush"] : Resources["PagerDotIdleBrush"]);
+                b.Background = i == _currentPageIndex ? accent : (Brush)Resources["PagerDotIdleBrush"];
         }
     }
 

@@ -1,0 +1,10 @@
++
+-        <Grid Grid.Row="0" ColumnDefinitions="2*,3*" ColumnSpacing="{StaticResource Spacing.M}">
++        <Grid Grid.Row="0">
++                <Grid Width="604" ColumnDefinitions="2*,3*" ColumnSpacing="{StaticResource Spacing.M}">
+-                                </ScrollViewer>
++        </Grid>
++
++
++        </Grid>
++

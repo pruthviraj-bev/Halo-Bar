@@ -81,7 +81,7 @@ public sealed class WebsiteUsageRow
 /// </summary>
 public sealed class AppUsageViewModel : INotifyPropertyChanged
 {
-    private const int DefaultTopCount = 8;
+    private const int DefaultTopCount = 10;
     private static readonly TimeSpan VisibleRefreshInterval = TimeSpan.FromSeconds(1);
 
     private readonly AppUsageService _service;

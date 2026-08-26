@@ -282,9 +282,12 @@ public sealed class WebsiteUsageService
 
             // Strip the browser suffix: the last " - " or " — " segment is
             // always the browser name (" - Brave", " - Google Chrome", …).
-            int lastSep = title.LastIndexOf(" - ", StringComparison.Ordinal);
-            if (lastSep > 0) title = title.Substring(0, lastSep);
-            lastSep = title.LastIndexOf(" — ", StringComparison.Ordinal);
+            // Find whichever separator comes LAST and strip from there —
+            // sequential stripping can eat the site name (e.g. " - YouTube")
+            // if it appears before the browser suffix.
+            int lastHyphen = title.LastIndexOf(" - ", StringComparison.Ordinal);
+            int lastEmDash = title.LastIndexOf(" — ", StringComparison.Ordinal);
+            int lastSep = Math.Max(lastHyphen, lastEmDash);
             if (lastSep > 0) title = title.Substring(0, lastSep);
 
             title = title.Trim();
@@ -292,6 +295,12 @@ public sealed class WebsiteUsageService
 
             // Try direct domain extraction (some titles ARE the domain).
             if (TryExtractDomain(title, out var domain)) return domain;
+
+            // Map known title suffixes to their domain — YouTube videos show
+            // "Video Title - YouTube", X posts show "User on X", etc. Without
+            // this each unique title would be a separate "domain", fragmenting
+            // the time across dozens of entries.
+            if (TryMapTitleToDomain(title, out var mapped)) return mapped;
 
             // Otherwise use a sanitized title as the site identifier.
             var clean = title.ToLowerInvariant().TrimStart('-', ' ', '|');
@@ -336,6 +345,68 @@ public sealed class WebsiteUsageService
 
         domain = s;
         return true;
+    }
+
+    /// <summary>
+    /// Maps well-known page-title suffixes to their domain. Without this,
+    /// every YouTube video title, X post, etc. becomes a separate "domain"
+    /// fragmenting browser time across dozens of invisible entries.
+    /// </summary>
+    private static readonly (string Suffix, string Domain)[] TitleSuffixMap =
+    {
+        (" - YouTube Music", "music.youtube.com"),
+        (" - YouTube", "youtube.com"),
+        (" | YouTube", "youtube.com"),
+        (" - YouTube TV", "tv.youtube.com"),
+        (" on X", "x.com"),
+        (" / X", "x.com"),
+        (" - X", "x.com"),
+        (" - Twitter", "x.com"),
+        (" - Reddit", "reddit.com"),
+        (" - GitHub", "github.com"),
+        (" - Stack Overflow", "stackoverflow.com"),
+        (" - Wikipedia", "wikipedia.org"),
+        (" - Amazon.com", "amazon.com"),
+        (" - Netflix", "netflix.com"),
+        (" - Spotify", "spotify.com"),
+        (" - Google", "google.com"),
+        (" - Google Maps", "maps.google.com"),
+        (" - Google Drive", "drive.google.com"),
+        (" - Gmail", "mail.google.com"),
+        (" - Discord", "discord.com"),
+        (" - Twitch", "twitch.tv"),
+        (" - LinkedIn", "linkedin.com"),
+        (" - Medium", "medium.com"),
+        (" - Notion", "notion.so"),
+        (" - Figma", "figma.com"),
+        (" - ChatGPT", "chatgpt.com"),
+        (" - Perplexity", "perplexity.ai"),
+        (" - Instagram", "instagram.com"),
+        (" - Facebook", "facebook.com"),
+        (" - Pinterest", "pinterest.com"),
+        (" - IMDb", "imdb.com"),
+        (" - Steam", "store.steampowered.com"),
+        (" - Hacker News", "news.ycombinator.com"),
+        (" - DigitalOcean", "digitalocean.com"),
+        (" - MDN Web Docs", "developer.mozilla.org"),
+        (" - GeeksforGeeks", "geeksforgeeks.org"),
+        (" - LeetCode", "leetcode.com"),
+        (" - HackerRank", "hackerrank.com"),
+    };
+
+    private static bool TryMapTitleToDomain(string title, out string domain)
+    {
+        domain = "";
+        // Check longest suffixes first (e.g. "YouTube Music" before "YouTube").
+        foreach (var (suffix, dom) in TitleSuffixMap)
+        {
+            if (title.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                domain = dom;
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string TruncateForLog(string s)

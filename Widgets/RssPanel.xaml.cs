@@ -162,6 +162,7 @@ public sealed partial class RssPanel : UserControl
     private bool _panelLoaded;
     private Storyboard? _widthSb;
     private readonly HashSet<string> _collapsedFolders = new(StringComparer.OrdinalIgnoreCase);
+    private bool _foldersDefaulted;
 
     /// <summary>Applies hover that respects the selected state (rows are plain Borders — no button chrome).</summary>
     private void AttachRowHover(Border row, Func<bool> isSelected)
@@ -178,6 +179,16 @@ public sealed partial class RssPanel : UserControl
     public void Open()
     {
         LoadData();
+
+        // Default folders to collapsed on first open so the sidebar isn't
+        // overwhelmingly long. User can expand any folder by tapping it.
+        if (!_foldersDefaulted && _feeds.Count > 0)
+        {
+            _foldersDefaulted = true;
+            foreach (var f in _feeds.Where(f => !string.IsNullOrWhiteSpace(f.Folder)))
+                _collapsedFolders.Add(f.Folder!.Trim());
+        }
+
         RenderAll(preserveSelection: true);
         Focus(FocusState.Programmatic);
 
