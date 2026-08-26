@@ -54,20 +54,6 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="primitives:ScrollBar">
                         <Grid x:Name="VerticalRoot" Background="Transparent">
-                            <VisualStateManager.VisualStateGroups>
-                                <VisualStateGroup x:Name="CommonStates">
-                                    <VisualState x:Name="Normal" />
-                                    <VisualState x:Name="PointerOver">
-                                        <!-- Clipboard behavior: neutral faint thumb at rest,
-                                             Azure accent while hovered/dragged. -->
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="ThumbAccent"
-                                                             Storyboard.TargetProperty="Opacity"
-                                                             To="0.9" Duration="0:0:0.12" />
-                                        </Storyboard>
-                                    </VisualState>
-                                </VisualStateGroup>
-                            </VisualStateManager.VisualStateGroups>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -80,19 +66,21 @@
                                                      Template="{StaticResource ScrollBarTransparentButtonTemplate}" />
                             <primitives:RepeatButton x:Name="VerticalLargeDecrease" Grid.Row="1" Opacity="0" IsTabStop="False"
                                                      Template="{StaticResource ScrollBarTransparentButtonTemplate}" />
+                            <!-- STEP 7 fix: hover accent via code-behind brush swap — a parent
+                                 template's storyboard cannot reach names inside the nested
+                                 Thumb template (separate namescope). Same as clipboard. -->
                             <primitives:Thumb x:Name="VerticalThumb" Grid.Row="2" Width="10" MinHeight="24"
                                               Background="{StaticResource Semantic.State.Muted}"
-                                              AutomationProperties.AccessibilityView="Raw">
+                                              AutomationProperties.AccessibilityView="Raw"
+                                              PointerEntered="FocusScrollThumb_PointerEntered"
+                                              PointerExited="FocusScrollThumb_PointerExited"
+                                              PointerPressed="FocusScrollThumb_PointerPressed"
+                                              PointerReleased="FocusScrollThumb_PointerReleased"
+                                              PointerCaptureLost="FocusScrollThumb_PointerCaptureLost">
                                 <primitives:Thumb.Template>
                                     <ControlTemplate TargetType="primitives:Thumb">
-                                        <Grid>
-                                            <!-- Neutral rest layer (matches clipboard: muted @ 0.1). -->
-                                            <Border x:Name="ThumbVisual" CornerRadius="2" Margin="3,0,3,0"
-                                                    Background="{TemplateBinding Background}" Opacity="0.1" />
-                                            <!-- Accent layer, faded in on hover/drag only. -->
-                                            <Border x:Name="ThumbAccent" CornerRadius="2" Margin="3,0,3,0"
-                                                    Background="{ThemeResource AccentBrush}" Opacity="0" />
-                                        </Grid>
+                                        <Border x:Name="ThumbVisual" CornerRadius="2" Margin="3,0,3,0"
+                                                Background="{TemplateBinding Background}" Opacity="0.1" />
                                     </ControlTemplate>
                                 </primitives:Thumb.Template>
                             </primitives:Thumb>

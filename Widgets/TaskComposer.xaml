@@ -1,0 +1,289 @@
+<UserControl
+    x:Class="DynamicIsland.Widgets.TaskComposer"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:DynamicIsland.Controls">
+
+    <UserControl.Resources>
+        <!-- To-Do composer styles. CardButtonStyle is a fixed 32x32 CIRCLE icon
+             button and must never be used for text — these are the text-safe
+             equivalents, following the ClipFilterToggleState glass-pill pattern
+             (custom minimal template suppresses native hover/pressed chrome). -->
+        <Style x:Key="TaskChipStyle" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource Semantic.Surface.Glass}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{ThemeResource TextSecondaryBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="UseSystemFocusVisuals" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Surface" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource Semantic.Surface.Raised}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Surface" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource Semantic.Border.Default}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Surface" Storyboard.TargetProperty="Opacity" To="0.5" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8" />
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center"
+                                              Margin="{TemplateBinding Padding}" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Flyout quick-pick buttons: auto-width variant of the chip -->
+        <Style x:Key="TaskQuickButtonStyle" TargetType="Button" BasedOn="{StaticResource TaskChipStyle}">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+        </Style>
+
+        <!-- Collapsed "+ Add a task…" row reads as a ghost input field -->
+        <Style x:Key="TaskTriggerStyle" TargetType="Button" BasedOn="{StaticResource TaskChipStyle}">
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Padding" Value="12,0" />
+        </Style>
+
+        <!-- Accent action (Add task / Save): hover & pressed use accent tokens -->
+        <Style x:Key="TaskPrimaryButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{ThemeResource AccentBrush}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="16,0" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="MinWidth" Value="96" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="UseSystemFocusVisuals" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Surface" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource Semantic.Accent.Hover}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Surface" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource Semantic.Accent.Pressed}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Surface" Storyboard.TargetProperty="Opacity" To="0.5" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Margin="{TemplateBinding Padding}" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <!-- Collapsed trigger -->
+        <Button x:Name="AddTrigger" Style="{StaticResource TaskTriggerStyle}"
+                HorizontalContentAlignment="Left"
+                Click="AddTrigger_Click" ToolTipService.ToolTip="Add a task">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:AppIcon Kind="Add" Width="15" Height="15" Fill="{ThemeResource AccentBrush}"/>
+                <TextBlock Text="Add a task…" FontSize="13" VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextSecondaryBrush}"/>
+            </StackPanel>
+        </Button>
+
+        <!-- Expanded editor -->
+        <Grid x:Name="Editor" Visibility="Collapsed" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="10" VerticalAlignment="Top">
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="EditorTransform" Y="-8"/>
+            </Grid.RenderTransform>
+
+            <!-- Title -->
+            <TextBox x:Name="TitleBox" Grid.Row="0" Style="{StaticResource FocusGlassInputStyle}"
+                     PlaceholderText="Task title" Height="38" FontSize="14" FontWeight="SemiBold" Padding="12,9"
+                     KeyDown="TitleBox_KeyDown" TextChanged="TitleBox_TextChanged"/>
+
+            <!-- Description -->
+            <TextBox x:Name="DescBox" Grid.Row="1" Style="{StaticResource FocusGlassInputStyle}"
+                     PlaceholderText="Notes" Height="54" FontSize="12" Padding="12,8"
+                     AcceptsReturn="True" TextWrapping="Wrap" KeyDown="DescBox_KeyDown"/>
+
+            <!-- Property chips -->
+            <Grid Grid.Row="2" ColumnDefinitions="*,*,*" ColumnSpacing="6">
+                <Button x:Name="DueChip" Grid.Column="0" Style="{StaticResource TaskChipStyle}"
+                        Click="DueChip_Click" ToolTipService.ToolTip="Set due date">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <controls:AppIcon Kind="CalendarToday" Width="14" Height="14" Fill="{ThemeResource AccentBrush}"/>
+                        <TextBlock x:Name="DueChipLabel" Text="Due date" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextSecondaryBrush}"/>
+                    </StackPanel>
+                    <Button.Flyout>
+                        <Flyout x:Name="DueFlyout" Opened="DueFlyout_Opened" Placement="Bottom">
+                            <StackPanel Spacing="8" Width="252">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Content="Today" Style="{StaticResource TaskQuickButtonStyle}" Click="DueQuick_Today"/>
+                                    <Button Content="Tomorrow" Style="{StaticResource TaskQuickButtonStyle}" Click="DueQuick_Tomorrow"/>
+                                    <Button Content="Weekend" Style="{StaticResource TaskQuickButtonStyle}" Click="DueQuick_Weekend"/>
+                                    <Button Content="Next week" Style="{StaticResource TaskQuickButtonStyle}" Click="DueQuick_NextWeek"/>
+                                </StackPanel>
+                                <Border Height="1" Background="{StaticResource Semantic.Border.Subtle}"/>
+                                <TextBlock Text="DATE" FontSize="10" CharacterSpacing="60" Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                <DatePicker x:Name="DueDatePicker" DateChanged="DueDatePicker_DateChanged"/>
+                                <TextBlock Text="TIME" FontSize="10" CharacterSpacing="60" Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                <TimePicker x:Name="DueTimePicker" TimeChanged="DueTimePicker_TimeChanged" ClockIdentifier="24HourClock"/>
+                                <Button Style="{StaticResource TaskQuickButtonStyle}" HorizontalAlignment="Stretch"
+                                        Click="DueClear_Click" ToolTipService.ToolTip="Remove due date">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <controls:AppIcon Kind="Dismiss" Width="11" Height="11" Fill="{ThemeResource TextSecondaryBrush}"/>
+                                        <TextBlock Text="Clear date" FontSize="11" VerticalAlignment="Center"
+                                                   Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+
+                <Button x:Name="PriorityChip" Grid.Column="1" Style="{StaticResource TaskChipStyle}"
+                        Click="PriorityChip_Click" ToolTipService.ToolTip="Set priority">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <controls:AppIcon x:Name="PriorityIcon" Kind="Flag" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
+                        <TextBlock x:Name="PriorityChipLabel" Text="Priority" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextSecondaryBrush}"/>
+                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="PriorityFlyout" Placement="Bottom"/>
+                    </Button.Flyout>
+                </Button>
+
+                <Button x:Name="ReminderChip" Grid.Column="2" Style="{StaticResource TaskChipStyle}"
+                        Click="ReminderChip_Click" ToolTipService.ToolTip="Set reminder">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <controls:AppIcon Kind="Clock" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
+                        <TextBlock x:Name="ReminderChipLabel" Text="Reminder" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextSecondaryBrush}"/>
+                    </StackPanel>
+                    <Button.Flyout>
+                        <Flyout x:Name="ReminderFlyout" Opened="ReminderFlyout_Opened" Placement="Bottom">
+                            <StackPanel Spacing="8" Width="252">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Content="In 1 hour" Style="{StaticResource TaskQuickButtonStyle}" Click="RemindQuick_Hour"/>
+                                    <Button Content="This evening" Style="{StaticResource TaskQuickButtonStyle}" Click="RemindQuick_Evening"/>
+                                    <Button Content="Tomorrow 9 AM" Style="{StaticResource TaskQuickButtonStyle}" Click="RemindQuick_Tomorrow"/>
+                                </StackPanel>
+                                <Border Height="1" Background="{StaticResource Semantic.Border.Subtle}"/>
+                                <TextBlock Text="DATE" FontSize="10" CharacterSpacing="60" Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                <DatePicker x:Name="ReminderDatePicker" DateChanged="ReminderDatePicker_DateChanged"/>
+                                <TextBlock Text="TIME" FontSize="10" CharacterSpacing="60" Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                <TimePicker x:Name="ReminderTimePicker" TimeChanged="ReminderTimePicker_TimeChanged" ClockIdentifier="24HourClock"/>
+                                <Button Style="{StaticResource TaskQuickButtonStyle}" HorizontalAlignment="Stretch"
+                                        Click="RemindClear_Click" ToolTipService.ToolTip="Remove reminder">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <controls:AppIcon Kind="Dismiss" Width="11" Height="11" Fill="{ThemeResource TextSecondaryBrush}"/>
+                                        <TextBlock Text="Clear reminder" FontSize="11" VerticalAlignment="Center"
+                                                   Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+            </Grid>
+
+            <!-- Project -->
+            <Button x:Name="ProjectChip" Grid.Row="3" Style="{StaticResource TaskChipStyle}"
+                    HorizontalAlignment="Left" MinWidth="96"
+                    Click="ProjectChip_Click" ToolTipService.ToolTip="Choose project">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                    <controls:AppIcon Kind="Tag" Width="13" Height="13" Fill="{ThemeResource TextSecondaryBrush}"/>
+                    <TextBlock x:Name="ProjectChipLabel" Text="Inbox" FontSize="12" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextSecondaryBrush}"/>
+                    <controls:AppIcon Kind="ChevronDown" Width="10" Height="10" Fill="{ThemeResource TextSecondaryBrush}" Opacity="0.7"/>
+                </StackPanel>
+                <Button.Flyout>
+                    <Flyout x:Name="ProjectFlyout" Opened="ProjectFlyout_Opened" Placement="Bottom">
+                        <StackPanel Spacing="8" Width="252">
+                            <TextBlock Text="PROJECT" FontSize="10" CharacterSpacing="60"
+                                       Foreground="{ThemeResource TextSecondaryBrush}"/>
+                            <StackPanel x:Name="ProjectList" Spacing="4"/>
+                            <Border Height="1" Background="{StaticResource Semantic.Border.Subtle}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                <TextBox x:Name="NewProjectBox" Grid.Column="0" Style="{StaticResource FocusGlassInputStyle}"
+                                         PlaceholderText="New project…" Height="32" FontSize="12" Padding="10,6"
+                                         KeyDown="NewProjectBox_KeyDown"/>
+                                <Button Grid.Column="1" Style="{StaticResource TaskQuickButtonStyle}" Height="32"
+                                        Click="ProjectAdd_Click" ToolTipService.ToolTip="Use this project">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <controls:AppIcon Kind="Add" Width="12" Height="12" Fill="{ThemeResource AccentBrush}"/>
+                                        <TextBlock Text="Add" FontSize="11" VerticalAlignment="Center"
+                                                   Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                        </StackPanel>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+
+            <!-- Actions -->
+            <Grid Grid.Row="4" Margin="0,2,0,0">
+                <Button x:Name="DeleteTaskBtn" Style="{StaticResource CardButtonStyle}" HorizontalAlignment="Left"
+                        Click="DeleteTaskBtn_Click" ToolTipService.ToolTip="Delete task" Visibility="Collapsed">
+                    <controls:AppIcon Kind="Delete" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
+                </Button>
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                    <Button x:Name="CancelBtn" Style="{StaticResource TaskChipStyle}" HorizontalAlignment="Left"
+                            Padding="14,0" Click="CancelBtn_Click">
+                        <TextBlock Text="Cancel" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextSecondaryBrush}"/>
+                    </Button>
+                    <Button x:Name="SaveBtn" Content="Add task" Style="{StaticResource TaskPrimaryButtonStyle}"
+                            Click="SaveBtn_Click"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

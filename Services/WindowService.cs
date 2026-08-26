@@ -371,6 +371,18 @@ public class WindowService
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    // Attach-thread trick: Windows denies SetForegroundWindow from a background
+    // process; attaching our input queue to the current foreground thread's
+    // makes the call succeed reliably (standard dock/launcher pattern).
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
     // ── PASS 40 (GOAL 1/4): HWND attribution + process window census ──────
     // GetWindowLongPtr covers GWL_STYLE/GWL_EXSTYLE/GWL_HWNDPARENT with the
     // 64-bit-safe width; EnumWindows + GetWindowThreadProcessId enumerate every
@@ -1033,6 +1045,11 @@ public class WindowService
 
         StartZOrderGuard(dispatcherQueue);
         ForceAboveTaskbar(); // Immediate push to top of TOPMOST z-order.
+
+        // Fix for the long-standing "input boxes need several clicks" bug:
+        // one window-global rule now lifts WS_EX_NOACTIVATE whenever any
+        // text-entry control holds focus (see EnableGlobalTextInputActivation).
+        EnableGlobalTextInputActivation();
     }
 
     /// <summary>
@@ -2018,26 +2035,196 @@ public class WindowService
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
     }
 
+    // ── Global text-input activation ────────────────────────────────────────
+    // The dock is WS_EX_NOACTIVATE, so clicking a TextBox focuses it inside the
+    // window but the OS keeps keyboard input routed to the previously-active
+    // app — text "never registers" until several clicks. The old fix wired
+    // GotFocus/LostFocus to six individual boxes and raced itself (Lost of the
+    // old field firing after Got of the new one restored NOACTIVATE mid-edit).
+    //
+    // This replaces that with ONE window-level rule derived from actual focus:
+    // whenever ANY text-entry control holds XAML focus, lift WS_EX_NOACTIVATE,
+    // force ourselves foreground, and keep it that way until focus moves to
+    // something non-textual. Covers every current and future field, including
+    // flyout content, because FocusManager events are window-global.
+
+    private bool _textInputActive;
+    private bool _globalTextInputHooked;
+
     /// <summary>
-    /// Temporarily lifts WS_EX_NOACTIVATE while a text field has focus so the dock
-    /// can receive keyboard input, then restores it when editing finishes. Restoring
-    /// is a safe no-op if the flag is already in the requested state.
+    /// Subscribes the window-global focus events once. Called during service
+    /// construction; safe to call again.
     /// </summary>
-    public void SetTextInputActive(bool active)
+    public void EnableGlobalTextInputActivation()
     {
+        if (_globalTextInputHooked) return;
+        try
+        {
+            Microsoft.UI.Xaml.Input.FocusManager.GettingFocus += OnGettingFocusForTextInput;
+            Microsoft.UI.Xaml.Input.FocusManager.GotFocus += (_, _) => EvaluateTextInputState();
+            Microsoft.UI.Xaml.Input.FocusManager.LostFocus += (_, _) => EvaluateTextInputState();
+            _globalTextInputHooked = true;
+            HookPointerPressedForTextActivation();
+            Logger.Info("[FOCUS] Global text-input activation watcher armed (GettingFocus + PointerPressed).");
+        }
+        catch (Exception ex)
+        {
+            // Never let input hardening break startup.
+            Logger.Info($"[FOCUS] watcher deferred: {ex.Message}");
+        }
+    }
+
+    private void OnGettingFocusForTextInput(object? sender, Microsoft.UI.Xaml.Input.GettingFocusEventArgs e)
+    {
+        // Fires BEFORE focus moves — lift WS_EX_NOACTIVATE in time for the
+        // pending TextBox to actually receive keyboard input on the first click.
+        // Without this, the NOACTIVATE window eats the first click (no GotFocus).
+        if (IsTextEntryElement(e.NewFocusedElement))
+            ApplyTextInputState(true);
+    }
+
+    private void HookPointerPressedForTextActivation()
+    {
+        try
+        {
+            if (App.Window?.Content is Microsoft.UI.Xaml.UIElement root)
+            {
+                // Tunneling preview: fires before XAML tries to move focus, even
+                // when the hit target lives inside a Flyout/Popup tree that
+                // FocusManager events still cover via GettingFocus above.
+                // handledEventsToo=true so we see the press even if the TextBox
+                // marks it handled.
+                root.AddHandler(
+                    Microsoft.UI.Xaml.UIElement.PointerPressedEvent,
+                    new Microsoft.UI.Xaml.Input.PointerEventHandler(OnPointerPressedForTextInput),
+                    true);
+            }
+            else
+            {
+                // Content not ready yet — retry on next tick.
+                _dispatcherQueue?.TryEnqueue(() => HookPointerPressedForTextActivation());
+            }
+        }
+        catch { /* best effort */ }
+    }
+
+    private void OnPointerPressedForTextInput(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        try
+        {
+            var point = e.GetCurrentPoint(null).Position;
+            // Hit-test the entire XAML tree (includes Popup/Flyout content via
+            // FindElementsInHostCoordinates which walks all open Popups).
+            var hits = Microsoft.UI.Xaml.Media.VisualTreeHelper.FindElementsInHostCoordinates(
+                point, App.Window.Content);
+            foreach (var el in hits)
+            {
+                if (IsTextEntryElement(el))
+                {
+                    ApplyTextInputState(true);
+                    break;
+                }
+                // Walk up ancestors — FindElements may return inner TextBlock/Border
+                // inside the TextBox template rather than the TextBox itself.
+                var parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(el);
+                while (parent != null)
+                {
+                    if (IsTextEntryElement(parent)) { ApplyTextInputState(true); return; }
+                    parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(parent);
+                }
+            }
+        }
+        catch { /* hit-test can throw during teardown */ }
+    }
+
+    /// <summary>True when the focused element is any control that accepts typed input.</summary>
+    private static bool IsTextEntryElement(object? focused) => focused switch
+    {
+        Microsoft.UI.Xaml.Controls.TextBox or
+        Microsoft.UI.Xaml.Controls.AutoSuggestBox or
+        Microsoft.UI.Xaml.Controls.PasswordBox or
+        Microsoft.UI.Xaml.Controls.RichEditBox or
+        Microsoft.UI.Xaml.Controls.NumberBox or
+        Microsoft.UI.Xaml.Controls.ComboBox => true,
+        _ => false
+    };
+
+    private void EvaluateTextInputState()
+    {
+        object? focused = null;
+        try { focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(); }
+        catch { /* no focus yet / teardown */ }
+
+        // Idempotent: no-ops when the requested state already holds.
+        ApplyTextInputState(IsTextEntryElement(focused));
+    }
+
+    private void ApplyTextInputState(bool active)
+    {
+        _textInputActive = active;
         if (_hwnd == IntPtr.Zero) return;
 
         int current = GetWindowLong(_hwnd, GWL_EXSTYLE);
         int updated = active
             ? (current & ~WS_EX_NOACTIVATE)
             : (current | WS_EX_NOACTIVATE);
-        if (updated == current) return;
 
-        SetWindowLong(_hwnd, GWL_EXSTYLE, updated);
-        // Pass 26: style changes can reset the DWM non-client attributes too —
-        // re-assert so no shadow/border flash appears while typing.
-        ReassertDwmAttributes();
-        Logger.Info($"SetTextInputActive({active}): exStyle 0x{current:X} → 0x{updated:X}");
+        if (updated != current)
+        {
+            SetWindowLong(_hwnd, GWL_EXSTYLE, updated);
+            // Pass 26: style changes can reset the DWM non-client attributes too —
+            // re-assert so no shadow/border flash appears while typing.
+            ReassertDwmAttributes();
+            Logger.Info($"[FOCUS] TextInputActive({active}): exStyle 0x{current:X} → 0x{updated:X}");
+        }
+
+        if (active)
+        {
+            try { App.Window.Activate(); } catch { /* window may be closing */ }
+            ForceForegroundForInput();
+        }
+    }
+
+    /// <summary>
+    /// Deterministic SetForegroundWindow: attaches our thread's input queue to
+    /// the current foreground thread first, which satisfies the foreground-lock
+    /// checks WinUI's Activate() alone can trip over.
+    /// </summary>
+    private void ForceForegroundForInput()
+    {
+        try
+        {
+            IntPtr fore = GetForegroundWindow();
+            if (fore == _hwnd) return;
+            uint curThread = GetCurrentThreadId();
+            uint foreThread = GetWindowThreadProcessId(fore, out _);
+            bool attached = false;
+            try
+            {
+                if (foreThread != 0 && foreThread != curThread)
+                    attached = AttachThreadInput(curThread, foreThread, true);
+                SetForegroundWindow(_hwnd);
+            }
+            finally
+            {
+                if (attached) AttachThreadInput(curThread, foreThread, false);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Info($"[FOCUS] ForceForegroundForInput failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Lifts/restores WS_EX_NOACTIVATE for text editing. Kept public: legacy
+    /// per-control callers route through here and are now idempotent — the
+    /// flag only flips when the requested state actually differs.
+    /// </summary>
+    public void SetTextInputActive(bool active)
+    {
+        if (_textInputActive == active) return;
+        ApplyTextInputState(active);
     }
 
     /// <summary>
@@ -2098,9 +2285,64 @@ public class WindowService
         StartSlideThread();
     }
 
+    /// <summary>
+    /// Promotes any XAML Popup/Flyout HWNDs owned by this process to HWND_TOPMOST.
+    /// DatePicker/TimePicker's calendar/time popups are separate Popup windows;
+    /// the 150ms Z-order guard would otherwise push the main Halo HWND over them
+    /// so they appear "behind the app". Called every guard tick and on Flyout open.
+    /// </summary>
+    public void PromotePopupZOrder()
+    {
+        try
+        {
+            GetWindowThreadProcessId(_hwnd, out uint mainPid);
+            EnumWindows((hWnd, lParam) =>
+            {
+                if (hWnd == _hwnd) return true;
+                if (_dropOverlay != null && hWnd == _dropOverlay.Hwnd) return true;
+                if (!IsWindowVisible(hWnd)) return true;
+                GetWindowThreadProcessId(hWnd, out uint pid);
+                if (pid != mainPid) return true;
+
+                // Owned popup detection: owner chain leads back to main, or class
+                // name is a XAML Popup/Flyout surface.
+                IntPtr owner = GetWindowLongPtr(hWnd, GWL_HWNDPARENT);
+                bool isOwned = false;
+                IntPtr cur = owner;
+                int depth = 0;
+                while (cur != IntPtr.Zero && depth < 5)
+                {
+                    if (cur == _hwnd) { isOwned = true; break; }
+                    cur = GetParent(cur);
+                    depth++;
+                }
+
+                StringBuilder sb = new StringBuilder(260);
+                GetClassName(hWnd, sb, sb.Capacity);
+                string cls = sb.ToString();
+                bool isPopupClass = cls.IndexOf("Popup", StringComparison.OrdinalIgnoreCase) >= 0
+                    || cls.IndexOf("Flyout", StringComparison.OrdinalIgnoreCase) >= 0
+                    || cls.IndexOf("Calendar", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                if (isOwned || isPopupClass)
+                {
+                    GetWindowRect(hWnd, out RECT rc);
+                    int w = rc.Right - rc.Left;
+                    int h = rc.Bottom - rc.Top;
+                    if (w > 0 && h > 0 && w < 2500 && h < 2500)
+                        SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+    }
+
     private void ForceAboveTaskbar()
     {
         SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+        PromotePopupZOrder();
 
         // PASS 53: keep the drop-target overlay directly BELOW the main HWND in
         // the topmost band (and hidden whenever the main is hidden, so no OLE

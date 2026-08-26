@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using DynamicIsland.Models;
 using DynamicIsland.Services;
@@ -589,6 +590,36 @@ public sealed partial class FocusStatsPanel : UserControl
 
     /// <summary>STEP 6 (V1.1): 12 h / 24 h per Settings → General.</summary>
     private static string TimeFormat => AppSettings.Use24HourClock ? "HH:mm" : "h:mm tt";
+
+    // ── Halo scrollbar thumb hover (clipboard pattern) ─────────────────────
+
+    private SolidColorBrush? _fsThumbRestBrush;
+    private SolidColorBrush? _fsThumbActiveBrush;
+
+    private void SetFocusScrollThumbActive(object sender, bool active)
+    {
+        if (sender is not Microsoft.UI.Xaml.Controls.Primitives.Thumb thumb) return;
+        try
+        {
+            if (active)
+            {
+                _fsThumbActiveBrush ??= Application.Current.Resources["AccentBrush"] as SolidColorBrush;
+                if (_fsThumbActiveBrush != null) thumb.Background = _fsThumbActiveBrush;
+            }
+            else
+            {
+                _fsThumbRestBrush ??= Application.Current.Resources["Semantic.State.Muted"] as SolidColorBrush;
+                if (_fsThumbRestBrush != null) thumb.Background = _fsThumbRestBrush;
+            }
+        }
+        catch { }
+    }
+
+    private void FocusScrollThumb_PointerEntered(object sender, PointerRoutedEventArgs e) => SetFocusScrollThumbActive(sender, true);
+    private void FocusScrollThumb_PointerExited(object sender, PointerRoutedEventArgs e) => SetFocusScrollThumbActive(sender, false);
+    private void FocusScrollThumb_PointerPressed(object sender, PointerRoutedEventArgs e) => SetFocusScrollThumbActive(sender, true);
+    private void FocusScrollThumb_PointerReleased(object sender, PointerRoutedEventArgs e) => SetFocusScrollThumbActive(sender, false);
+    private void FocusScrollThumb_PointerCaptureLost(object sender, PointerRoutedEventArgs e) => SetFocusScrollThumbActive(sender, false);
 
     /// <summary>STEP 6.13: dump the full focus history to a CSV file in Downloads.</summary>
     private void ExportCsv_Click(object sender, RoutedEventArgs e)

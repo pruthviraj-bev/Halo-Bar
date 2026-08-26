@@ -370,8 +370,11 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
 
     public void OnDashboardUnloaded()
     {
-        if (Current == this) Current = null;
-        AppSettings.Changed -= OnAppSettingsChanged;
+        // Unloaded fires on every dashboard COLLAPSE (the Pass 9 crossfade),
+        // not just teardown — the widget instance lives for the whole process
+        // (EnsureDashboard caches it). Keep Current + subscriptions; the
+        // exit flush below is the only teardown-relevant work.
+        SaveTodos();
     }
 
     private void OnAppSettingsChanged()
@@ -586,6 +589,16 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
 
     public ObservableCollection<TaskItem> Tasks { get; } = new();
 
+    /// <summary>
+    /// Page 3 presentation layer (App Usage). Constructed eagerly — the
+    /// services are process singletons created in OnLaunched, long before
+    /// this dashboard exists.
+    /// </summary>
+    public ViewModels.AppUsageViewModel Usage { get; } =
+        new(App.AppUsageService, App.WebsiteUsageService, App.DispatcherQueue);
+
+    private bool _todosLoaded;
+
     // ── Win32 RAM structure ───────────────────────────────────────────────
 
     [StructLayout(LayoutKind.Sequential)]
@@ -651,6 +664,13 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         Current = this;
         Unloaded += (_, _) => OnDashboardUnloaded();
         AppSettings.Changed += OnAppSettingsChanged;
+
+        // Page 3 lifecycle: GoToPage only fires on in-dashboard navigation —
+        // expand/collapse bypasses it. Drive the ViewModel's visibility from
+        // the island state so the live 1 s refresh runs exactly while the
+        // dashboard is open on the App Usage page.
+        App.IslandController.IsExpandedChanged += (_, expanded) => _dispatcherQueue.TryEnqueue(
+            () => Usage.SetVisible(expanded && _currentPageIndex == 2));
 
         PlaybackSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(PlaybackSlider_PointerPressed), true);
         PlaybackSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(PlaybackSlider_PointerReleased), true);
@@ -1212,6 +1232,8 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
     {
         Logger.Info($"[PROFILE-CLIP] first layout ready: realized={_realizedClipCount} containers of {ClipboardItems.Count} items");
         MotionDiagnostics.P16Mark("DashboardLoaded", "dashboard", $"realized={_realizedClipCount} items={ClipboardItems.Count}");
+        BuildPagerDots();
+        LoadTodos();
     }
 
     /// <summary>
@@ -2579,5 +2601,364 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
             task.IsCompleted = false;
         }
     }
-}
+    // == To-Do list (persisted via TodoStore) ==
 
+    private bool _calOpen;
+
+    private void LoadTodos()
+    {
+        Tasks.Clear();
+        var loaded = TodoStore.Load();
+        foreach (var t in loaded) Tasks.Add(t);
+        _todosLoaded = true;
+        if (!TodoStore.FileExists())
+        {
+            Tasks.Add(new TaskItem { Text = "Review PR #42" });
+            Tasks.Add(new TaskItem { Text = "Sync design tokens" });
+            SaveTodos();
+        }
+        Composer.RegisterProjects(loaded.Select(t => t.Project).Where(p => !string.IsNullOrWhiteSpace(p))!);
+        ResortTasks();
+        App.ReminderService?.CheckDue();
+    }
+
+    private void SaveTodos()
+    {
+        if (!_todosLoaded) return;
+        TodoStore.Save(Tasks.ToList());
+    }
+
+    private void CommitTodos()
+    {
+        SaveTodos();
+        ResortTasks();
+        App.ReminderService?.CheckDue();
+    }
+
+    private void ResortTasks()
+    {
+        var sorted = Tasks
+            .OrderBy(t => t.IsCompleted)
+            .ThenByDescending(t => (int)t.Priority)
+            .ThenBy(t => t.DueDate ?? DateTime.MaxValue)
+            .ThenBy(t => t.CreatedAt)
+            .ToList();
+        for (int target = 0; target < sorted.Count; target++)
+        {
+            var item = sorted[target];
+            int current = Tasks.IndexOf(item);
+            if (current == target) continue;
+            Tasks.Move(current, target);
+        }
+        OnPropertyChanged(nameof(RemainingCountText));
+        RefreshTodoEmpty();
+    }
+
+    private void RefreshTodoEmpty()
+    {
+        var empty = Tasks.Count == 0;
+        TodoEmpty.Visibility = !_calOpen && empty ? Visibility.Visible : Visibility.Collapsed;
+        TodoRepeater.Visibility = !_calOpen && !empty ? Visibility.Visible : Visibility.Collapsed;
+        TodoStatusRow.Visibility = !_calOpen ? TodoStatusRow.Visibility : Visibility.Collapsed;
+        if (!_calOpen) UpdateTodoStatusRow();
+        RefreshCalendar();
+    }
+
+    private void SetCalendarOpen(bool open)
+    {
+        if (_calOpen == open) return;
+        _calOpen = open;
+        if (open) BuildCalendar();
+        RefreshTodoEmpty();
+    }
+
+    public string RemainingCountText
+    {
+        get
+        {
+            if (Tasks.Count == 0) return "";
+            var remaining = Tasks.Count(t => !t.IsCompleted);
+            if (remaining == 0) return "- all done";
+            return "- " + remaining + " left";
+        }
+    }
+
+    private void Composer_TaskSaved(TaskComposer sender, TaskComposerSavedEventArgs e)
+    {
+        if (e.IsNew) Tasks.Add(e.Item);
+        CommitTodos();
+    }
+
+    private void Composer_CancelRequested(TaskComposer sender, object e) { }
+
+    public void OpenTodoForReminder(TaskItem item)
+    {
+        SetCalendarOpen(false);
+        Composer.OpenForEdit(item);
+    }
+
+    public bool TryCompleteFromReminder(TaskItem item)
+    {
+        var live = Tasks.FirstOrDefault(x => x.Id == item.Id);
+        if (live == null) return false;
+        if (!live.IsCompleted) { live.IsCompleted = true; CommitTodos(); }
+        return true;
+    }
+
+    private void Composer_DeleteRequested(object? sender, TaskItem item) => RequestDelete(item);
+
+    // -- Undo delete --
+
+    private TaskItem? _pendingUndoItem;
+    private int _pendingUndoIndex = -1;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _undoTimer;
+
+    private void RequestDelete(TaskItem item)
+    {
+        int index = Tasks.IndexOf(item);
+        if (index < 0) return;
+        Tasks.RemoveAt(index);
+        _pendingUndoItem = item;
+        _pendingUndoIndex = index;
+        CommitTodos();
+        UpdateTodoStatusRow();
+        _undoTimer?.Stop();
+        _undoTimer = DispatcherQueue.CreateTimer();
+        _undoTimer.Interval = TimeSpan.FromSeconds(6);
+        _undoTimer.IsRepeating = false;
+        _undoTimer.Tick += (_, _) => { _pendingUndoItem = null; _pendingUndoIndex = -1; UpdateTodoStatusRow(); };
+        _undoTimer.Start();
+    }
+
+    private void ClearCompleted_Click(object sender, RoutedEventArgs e)
+    {
+        for (int i = Tasks.Count - 1; i >= 0; i--) { if (Tasks[i].IsCompleted) Tasks.RemoveAt(i); }
+        CommitTodos();
+    }
+
+    private void UpdateTodoStatusRow()
+    {
+        int done = Tasks.Count(t => t.IsCompleted);
+        if (done == 0 && _pendingUndoItem == null)
+            TodoStatusRow.Visibility = Visibility.Collapsed;
+    }
+
+    private void EmptyAdd_Click(object sender, RoutedEventArgs e) => Composer.OpenForCreate();
+
+    private void TodoRow_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is TaskItem item)
+            item.IsExpanded = !item.IsExpanded;
+    }
+
+    private void TodoCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox cb && cb.Tag is TaskItem item)
+        {
+            var isChecked = cb.IsChecked == true;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (item.IsCompleted != isChecked) item.IsCompleted = isChecked;
+                CommitTodos();
+            });
+        }
+    }
+
+    private void TodoEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is TaskItem item)
+            Composer.OpenForEdit(item);
+    }
+
+    // == Page 3: Usage stats graph ==
+
+    private bool _usageStatsOpen;
+    private string _usageStatsRange = "7D";
+    private static readonly Dictionary<string, int> RangeDays = new()
+    {
+        ["Today"] = 1, ["7D"] = 7, ["30D"] = 30, ["90D"] = 90, ["All"] = 3650,
+    };
+
+    private void UsageStats_Click(object sender, RoutedEventArgs e)
+    {
+        _usageStatsOpen = !_usageStatsOpen;
+        UsageNormalView.Visibility = _usageStatsOpen ? Visibility.Collapsed : Visibility.Visible;
+        UsageStatsView.Visibility = _usageStatsOpen ? Visibility.Visible : Visibility.Collapsed;
+        if (_usageStatsOpen) RenderUsageStats();
+    }
+
+    private void UsageStatsBack_Click(object sender, RoutedEventArgs e)
+    {
+        _usageStatsOpen = false;
+        UsageNormalView.Visibility = Visibility.Visible;
+        UsageStatsView.Visibility = Visibility.Collapsed;
+    }
+
+    private void UsageStatsRange_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is string tag) _usageStatsRange = tag;
+        UpdateStatsRangePills();
+        RenderUsageStats();
+    }
+
+    private void UpdateStatsRangePills()
+    {
+        var active = (Brush)Application.Current.Resources["AccentBrush"];
+        var idle = (Brush)Application.Current.Resources["TextSecondaryBrush"];
+        UsageStatsToday.Foreground = _usageStatsRange == "Today" ? active : idle;
+        UsageStats7D.Foreground = _usageStatsRange == "7D" ? active : idle;
+        UsageStats30D.Foreground = _usageStatsRange == "30D" ? active : idle;
+        UsageStats90D.Foreground = _usageStatsRange == "90D" ? active : idle;
+        UsageStatsAll.Foreground = _usageStatsRange == "All" ? active : idle;
+    }
+
+    private void RenderUsageStats()
+    {
+        int days = RangeDays.GetValueOrDefault(_usageStatsRange, 7);
+        var cutoff = DateTime.Now.Date.AddDays(-days + 1);
+        var now = DateTime.Now;
+        var rangeRecords = App.AppUsageService.Records.Where(r => r.StartTime.Date >= cutoff).ToList();
+        var daily = rangeRecords.GroupBy(r => r.StartTime.Date)
+            .Select(g => new { Date = g.Key, Total = g.Sum(r => r.DurationSeconds) })
+            .OrderBy(d => d.Date).ToDictionary(d => d.Date, d => d.Total);
+        int barCount = _usageStatsRange == "All" ? Math.Max(daily.Count, 1) : days;
+        var allDays = new List<(DateTime Date, double Total)>();
+        for (int i = 0; i < barCount; i++)
+        {
+            var date = now.Date.AddDays(-(barCount - 1 - i));
+            allDays.Add((date, daily.TryGetValue(date, out var t) ? t : 0));
+        }
+        double max = allDays.Count > 0 ? allDays.Max(d => d.Total) : 0;
+        double grandTotal = allDays.Sum(d => d.Total);
+        UsageBarChart.Children.Clear();
+        UsageBarChart.ColumnDefinitions.Clear();
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        var muted = (Brush)Application.Current.Resources["Semantic.Surface.Raised"];
+        var labelBrush = (Brush)Application.Current.Resources["TextSecondaryBrush"];
+        double barMaxH = 100;
+        for (int i = 0; i < allDays.Count; i++)
+        {
+            var (date, total) = allDays[i];
+            UsageBarChart.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var container = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
+            double barH = max > 0 ? Math.Max((total / max) * barMaxH, 3) : 3;
+            var bar = new Border { CornerRadius = new CornerRadius(2, 2, 0, 0), Height = barH, Background = total > 0 ? accent : muted, VerticalAlignment = VerticalAlignment.Bottom };
+            container.Children.Add(bar);
+            container.Children.Add(new TextBlock { Text = barCount <= 7 ? date.ToString("ddd") : date.ToString("d"), FontSize = 8, Foreground = labelBrush, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) });
+            Grid.SetColumn(container, i);
+            UsageBarChart.Children.Add(container);
+        }
+        UsageStatsPeriodTotal.Text = AppUsageRow.FormatDuration(grandTotal);
+        var appUsage = rangeRecords.GroupBy(r => r.AppId)
+            .Select(g => new { AppId = g.Key, Name = g.First().DisplayName, Icon = g.First().Icon, Total = g.Sum(r => r.DurationSeconds) })
+            .OrderByDescending(a => a.Total).ToList();
+        UsageStatsAppList.ItemsSource = appUsage;
+        UsageStatsAppCount.Text = appUsage.Count > 0 ? appUsage.Count + " apps" : "";
+    }
+
+    private void UsageStatsBack_Click2(object sender, RoutedEventArgs e) { }
+
+    private void UsageExpand_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button bb && bb.Tag is AppUsageRow arow)
+            Usage.ToggleExpand(arow.AppId);
+    }
+
+    private void CalToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _calOpen = !_calOpen;
+        RefreshTodoEmpty();
+    }
+
+    private void UndoDelete_Click(object sender, RoutedEventArgs e)
+    {
+        var item = _pendingUndoItem;
+        if (item == null) return;
+        _pendingUndoItem = null;
+        Tasks.Insert(Math.Clamp(_pendingUndoIndex, 0, Tasks.Count), item);
+        _pendingUndoIndex = -1;
+        CommitTodos();
+        UpdateTodoStatusRow();
+    }
+
+    private void TodoCard_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) { }
+    private void TodoCard_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) { }
+
+    private void UsageSearch_TextChanged(object sender, TextChangedEventArgs e)
+        => Usage.SearchText = UsageSearchBox.Text;
+    // -- Dashboard pager --
+
+    private int _currentPageIndex;
+    private const double PAGE_WIDTH = 620;
+
+    private void RootLayoutGrid_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement() is TextBox) return;
+        if (e.Key == Windows.System.VirtualKey.Left) { GoToPage(_currentPageIndex - 1); e.Handled = true; }
+        else if (e.Key == Windows.System.VirtualKey.Right) { GoToPage(_currentPageIndex + 1); e.Handled = true; }
+    }
+
+    private void PagerArea_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        int delta = e.GetCurrentPoint(null).Properties.MouseWheelDelta;
+        if (delta > 0) GoToPage(_currentPageIndex - 1);
+        else if (delta < 0) GoToPage(_currentPageIndex + 1);
+        e.Handled = true;
+    }
+
+    private void GoToPage(int index)
+    {
+        if (index < 0 || index > 2) return;
+        _currentPageIndex = index;
+        AnimateX(Page1Transform, -PAGE_WIDTH * index);
+        AnimateX(Page2Transform, PAGE_WIDTH * (1 - index));
+        AnimateX(Page3Transform, PAGE_WIDTH * (2 - index));
+        Usage.SetVisible(index == 2);
+        UpdatePagerDots();
+    }
+
+    private void AnimateX(TranslateTransform t, double to)
+    {
+        if (t == null) return;
+        var sb = new Storyboard();
+        var da = new DoubleAnimation { From = t.X, To = to, Duration = new Duration(TimeSpan.FromMilliseconds(280)), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+        Storyboard.SetTarget(da, t);
+        Storyboard.SetTargetProperty(da, "X");
+        sb.Children.Add(da);
+        sb.Begin();
+    }
+
+    private void BuildPagerDots()
+    {
+        PagerDots.Children.Clear();
+        for (int i = 0; i < 3; i++)
+        {
+            var dot = new Button { Style = (Style)Resources["PagerDotStyle"], Tag = i };
+            dot.Click += PagerDot_Click;
+            PagerDots.Children.Add(dot);
+        }
+        UpdatePagerDots();
+    }
+
+    private void PagerDot_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is int i) GoToPage(i);
+    }
+
+    private void UpdatePagerDots()
+    {
+        for (int i = 0; i < PagerDots.Children.Count; i++)
+        {
+            if (PagerDots.Children[i] is Button b)
+                b.Background = (Brush)(i == _currentPageIndex ? Resources["PagerDotSelectedBrush"] : Resources["PagerDotIdleBrush"]);
+        }
+    }
+
+    // -- Calendar --
+
+    private void RefreshCalendar() { }
+    private void BuildCalendar() { }
+
+    private void CalPrev_Click(object sender, RoutedEventArgs e) { }
+    private void CalNext_Click(object sender, RoutedEventArgs e) { }
+}

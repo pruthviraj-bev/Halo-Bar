@@ -24,6 +24,7 @@ public enum AppIconKind
     MusicNote,
     Music,
     ChevronDown,
+    ChevronUp,
     ChevronLeft,
     ChevronRight,
     Previous,
@@ -97,6 +98,10 @@ public enum AppIconKind
     Bookmark,
     Clock,
     CalendarToday,
+
+    // To-Do widget: flag = priority, tag = project
+    Flag,
+    Tag,
 
     // STEP 7 (user): toggle read / unread
     MailUnread,

@@ -12,6 +12,31 @@
                 <ResourceDictionary Source="Resources/Tokens.xaml" />
             </ResourceDictionary.MergedDictionaries>
             <helpers:PlayPauseIconConverter x:Key="PlayPauseIconConverter" />
+
+            <Style x:Key="CardButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="Width" Value="32" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="HorizontalAlignment" Value="Center" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="Padding" Value="0" />
+            </Style>
+
+            <Style x:Key="FocusGlassInputStyle" TargetType="TextBox">
+                <Setter Property="Background" Value="{StaticResource Semantic.Surface.Glass}" />
+                <Setter Property="BorderBrush" Value="{StaticResource Semantic.Border.Subtle}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="{StaticResource Radius.Medium}" />
+                <Setter Property="Padding" Value="12,8" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+                <Setter Property="UseSystemFocusVisuals" Value="False" />
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

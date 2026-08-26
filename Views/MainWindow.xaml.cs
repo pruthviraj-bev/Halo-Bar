@@ -764,12 +764,57 @@ public sealed partial class MainWindow : Window
         Helpers.Logger.Info($"[WINDOW] InitialRegion rect=(0,{y0},{x1}x{y1 - y0}) rad={rad} tMs={Environment.TickCount64}");
     }
 
+    /// <summary>
+    /// Forces the visible window region into a coherent collapsed/popup state
+    /// and re-applies it — the same thing an expand/collapse cycle does.
+    /// Heals stale or wrongly-wide regions left by interrupted animation
+    /// races (e.g. the reminder big-pill vs the dashboard collapse): the
+    /// width-only motion path completes WITHOUT setting the _settled* flags,
+    /// which made ApplyStableRegion fall into the dashboard-width branch and
+    /// paint a full-envelope dark band. Snapping the state here makes the
+    /// region deterministic regardless of what raced before.
+    /// No-op while a size animation is driving or the dashboard is expanded.
+    /// </summary>
+    public void ReassertVisibleRegion(bool popupOpen, double popupHeightDip)
+    {
+        try
+        {
+            if (_stageActive || _revealClip == null) return;
+            if (_settledExpanded) return; // dashboard owns the region
+
+            double stripBottom = _dashboardHeightDip + _stripHeightDip;
+            double compactW = Math.Max(App.WindowService.ResolveProfileSize(WindowProfile.Collapsed).Width, 1);
+            _compactPillW = compactW;
+            PillBorder.Width = _compactPillW;
+
+            if (popupOpen && popupHeightDip > 1)
+            {
+                _clipTop = stripBottom - popupHeightDip;
+                _popupHeightDip = popupHeightDip;
+                _settledPopup = true;
+                _settledCollapsed = false;
+            }
+            else
+            {
+                _clipTop = stripBottom;
+                _settledCollapsed = true;
+                _settledPopup = false;
+            }
+            _drivingPopup = false;
+            _drivingDashboard = false;
+            _drivingWidth = false;
+            _stageActive = false;
+            SetPillHeightForRegion(stripBottom - _clipTop);
+            ApplyStableRegion();
+        }
+        catch { /* never break the caller's tick */ }
+    }
+
     private void ApplyStableRegion()
     {
         if (_revealClip == null) return;
         IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         double s = CurrentScale;
-
         // Region rect (window-client DIPs) depends on the current state:
         //  - collapsed settle → the compact pill rect at its home position,
         //  - expanded settle   → the dashboard rect ONLY (PASS 37: the pill

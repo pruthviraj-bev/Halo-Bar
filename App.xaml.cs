@@ -22,8 +22,14 @@ public partial class App : Application
     public static BluetoothService BluetoothService { get; } = new();
     public static NetworkService NetworkService { get; } = new();
     public static FileShelfStore FileShelfStore { get; } = new();
+    public static Services.ReminderService ReminderService { get; private set; } = null!;
+    public static Services.AppUsageService AppUsageService { get; private set; } = null!;
+    public static Services.WebsiteUsageService WebsiteUsageService { get; private set; } = null!;
     public static IslandController IslandController { get; private set; } = null!;
     public static DispatcherQueue DispatcherQueue { get; private set; } = null!;
+
+    // Held for the process lifetime; a second launch exits instead of coming up.
+    private static System.Threading.Mutex? _singleInstanceMutex;
 
     // Holds the dashboard preload timer for the app's lifetime. A local
     // DispatcherQueueTimer can be GC'd before it fires (Pass 4 profiling showed
@@ -82,6 +88,20 @@ public partial class App : Application
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
+        // Single-instance guard: two copies sharing %LOCALAPPDATA% state fight
+        // over todos.json (last-writer-wins), double-fire reminders, and show
+        // stale lists — the second copy must never come up. The mutex dies
+        // with the process, so a crashed instance never blocks the next run.
+        bool createdNew;
+        var mutex = new System.Threading.Mutex(true, "Local\\DynamicIsland.SingleInstance", out createdNew);
+        if (!createdNew)
+        {
+            Helpers.Logger.Info("[APP] Second instance launch detected — exiting (single-instance).");
+            Environment.Exit(0);
+            return;
+        }
+        _singleInstanceMutex = mutex;
+
         Helpers.Logger.Info("DynamicIsland application starting up...");
 
         // PASS 38 (GOAL 2): unpackaged WinUI 3 apps must OLE-initialize the UI
@@ -257,6 +277,13 @@ public partial class App : Application
         // (gear flyout, Focus settings) are never clobbered.
         WindowService.MouseClickedOutside += (_, _) => IslandController.NotifyFocusLost();
 
+        // App Usage: persist the open session + records on graceful exit.
+        Window.Closed += (_, _) =>
+        {
+            AppUsageService?.Flush();
+            WebsiteUsageService?.Flush();
+        };
+
         // Apply all DWM/borderless/toolwindow/owner styling while the window is
         // still HIDDEN so its very first present (triggered by InitializeWindow's
         // MoveAndResize / Window.Activate) is already styled. Previously this ran
@@ -266,6 +293,18 @@ public partial class App : Application
         // Measure the taskbar BEFORE the first placement so the window is created
         // anchored in the free zone (right of Start/Search) instead of at x=0.
         CompactLayoutController.Start();
+
+        // Reminder big-pill (To-Do reminders as stacked Halo pop).
+        ReminderService = new Services.ReminderService(
+            DispatcherQueue,
+            () => Widgets.ExpandedDashboard.Current?.Tasks);
+
+        // App Usage tracker (Pass 1 data engine — foreground session records).
+        AppUsageService = new Services.AppUsageService(DispatcherQueue);
+        Services.AppIconCache.Initialize(DispatcherQueue);
+
+        // Website usage tracker (Pass 4 — active-tab domain sessions).
+        WebsiteUsageService = new Services.WebsiteUsageService(AppUsageService);
 
         WindowService.InitializeWindow(CompactLayoutController.CompactIdealWidth, 40);
 
@@ -429,6 +468,10 @@ public partial class App : Application
             IslandController.WarmupDashboardLayout();
         };
         _preloadTimer.Start();
+
+        ReminderService.Start();
+        AppUsageService.Start();
+        WebsiteUsageService.Start();
 
         // Pass 7 checkpoints: T1 startup-UI-ready, T3 compact-idle baseline at +2 s
         // (after the initial pill animation settles), T9 idle/trend sampler at 60 s.

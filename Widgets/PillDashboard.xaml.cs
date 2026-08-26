@@ -7,6 +7,7 @@ using DynamicIsland.Helpers;
 using DynamicIsland.Interfaces;
 using DynamicIsland.Models;
 using DynamicIsland.Services;
+using DynamicIsland.Widgets;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -150,6 +151,14 @@ public sealed partial class PillDashboard : UserControl, IIslandWidget
     private void OnCardStripLayoutUpdated(object? sender, object e)
     {
         if (CardStripBorder == null) return;
+        // While reminder big-pill is up, keep the window big — don't let the
+        // compact CardStrip width report shrink it back to pill size (would clip
+        // the 420-wide reminder). CardStrip stays compact width but centered.
+        if (ReminderPopup.Visibility == Visibility.Visible)
+        {
+            CardStripBorder.Width = ComputeTotalWidth();
+            return;
+        }
         double width = ComputeTotalWidth();
         // Keep the shell width synced to the LIVE composition sum on every
         // layout pass. ApplyCardStripPillHeight only sets it on card-state
@@ -158,7 +167,7 @@ public sealed partial class PillDashboard : UserControl, IIslandWidget
         // budget (170), the shell gets sized too wide, and the centered
         // CardStrip pushes the card right with a dark gap on the left. This
         // converges the shell to the measured width once layout settles.
-        CardStripBorder.Width = width;
+CardStripBorder.Width = width;
         if (Math.Abs(width - _lastReportedStripWidth) < 2.0) return;
         _lastReportedStripWidth = width;
         TotalWidthChanged?.Invoke(this, width);
@@ -174,6 +183,235 @@ public sealed partial class PillDashboard : UserControl, IIslandWidget
         RefreshFileList();
         _ = RebuildDragOutCacheAsync();
         _ = LoadThumbnailsAsync();
+        SetupReminders();
+    }
+
+    // ── Reminder big-pill (stacked) — SAME hierarchy as Bluetooth popup ──────
+
+    private Storyboard? _reminderStoryboard;
+    private DispatcherQueueTimer? _reminderGuardTimer;
+    private bool _remindersHooked;
+
+    private void SetupReminders()
+    {
+        if (_remindersHooked) return;
+        var svc = App.ReminderService;
+        if (svc == null)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => SetupReminders());
+            return;
+        }
+        _remindersHooked = true;
+        svc.ActiveReminders.CollectionChanged += (_, _) => DispatcherQueue.TryEnqueue(SyncReminderPopup);
+        svc.RemindersFired += (_, _) => DispatcherQueue.TryEnqueue(SyncReminderPopup);
+        App.IslandController.IsExpandedChanged += (_, expanded) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (expanded)
+            {
+                HideReminderPopup();
+            }
+            else
+            {
+                // Let the dashboard collapse animation finish (~190-240ms)
+                // before growing the popup band — growing mid-collapse races
+                // the region and can leave a stale wide window shape behind.
+                var t = DispatcherQueue.CreateTimer();
+                t.Interval = TimeSpan.FromMilliseconds(320);
+                t.IsRepeating = false;
+                t.Tick += (_, _) => SyncReminderPopup();
+                t.Start();
+            }
+        });
+        SyncReminderPopup();
+        svc.CheckDue();
+    }
+
+    private void SyncReminderPopup()
+    {
+        var svc = App.ReminderService;
+        if (svc == null || ReminderList == null) return;
+        var items = svc.ActiveReminders.ToList();
+        if (items.Count == 0)
+        {
+            HideReminderPopup();
+            return;
+        }
+        var visible = items.Take(3).ToList();
+        ReminderList.ItemsSource = visible;
+        if (items.Count > 3)
+        {
+            ReminderMoreText.Text = $"+{items.Count - 3} more · open To-Do to see all";
+            ReminderMoreText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ReminderMoreText.Visibility = Visibility.Collapsed;
+        }
+        ReminderCountText.Text = $"· {items.Count}";
+        ShowReminderPopup();
+        UpdateReminderPopupSize();
+    }
+
+    private double EstimateReminderPopupHeight()
+    {
+        int n = App.ReminderService?.ActiveReminders.Count ?? 0;
+        n = Math.Min(n, 3);
+        double h = 28 + n * 58 + Math.Max(0, n - 1) * 6 + 22;
+        if ((App.ReminderService?.ActiveReminders.Count ?? 0) > 3) h += 18;
+        return Math.Max(h, 90);
+    }
+
+    // Last size applied for the reminder band — the 400ms guard only re-asserts
+    // when these change, so an unchanged layout never restarts the animation.
+    private int _lastReminderW = -1;
+    private int _lastReminderH = -1;
+
+    private void UpdateReminderPopupSize()
+    {
+        if (App.IslandController.IsExpanded) return;
+        double popupHeight = EstimateReminderPopupHeight();
+        ReminderPopup.Height = popupHeight;
+        var (w, h) = App.WindowService.CompactSize;
+        int targetH = h + (int)popupHeight;
+        if (w == _lastReminderW && targetH == _lastReminderH) return;
+        _lastReminderW = w;
+        _lastReminderH = targetH;
+        App.WindowService.StartSizeAnimation(w, targetH);
+    }
+
+    private void ShowReminderPopup()
+    {
+        bool wasVisible = ReminderPopup.Visibility == Visibility.Visible;
+        ReminderPopup.Visibility = Visibility.Visible;
+        if (!wasVisible) AnimateReminderPopup(true);
+        UpdateReminderPopupSize();
+        StartReminderGuard();
+    }
+
+    private void HideReminderPopup()
+    {
+        if (ReminderPopup.Visibility != Visibility.Visible) return;
+        StopReminderGuard();
+        _lastReminderW = -1;
+        _lastReminderH = -1;
+        AnimateReminderPopup(false);
+        if (!App.IslandController.IsExpanded)
+        {
+            CardStripBorder.HorizontalAlignment = HorizontalAlignment.Left;
+            var (w, h) = App.WindowService.CompactSize;
+            App.WindowService.StartSizeAnimation(w, h);
+        }
+    }
+
+    private void StartReminderGuard()
+    {
+        StopReminderGuard();
+        _reminderGuardTimer = DispatcherQueue.CreateTimer();
+        _reminderGuardTimer.Interval = TimeSpan.FromMilliseconds(400);
+        _reminderGuardTimer.IsRepeating = true;
+        _reminderGuardTimer.Tick += (_, _) =>
+        {
+            if (ReminderPopup.Visibility != Visibility.Visible || App.IslandController.IsExpanded)
+            {
+                StopReminderGuard();
+                return;
+            }
+            // Re-assert the band size only when something actually changed;
+            // otherwise snap the window region to the exact popup state —
+            // heals a stale or wrongly-wide region (the same thing an
+            // expand/collapse cycle does) without restarting the animation.
+            // Never snaps while the shelf or Bluetooth popup owns the band.
+            if (_shelfExpanded || _btPopupShowing || DropHerePopup.Visibility == Visibility.Visible)
+                return;
+            int beforeW = _lastReminderW, beforeH = _lastReminderH;
+            UpdateReminderPopupSize();
+            if (_lastReminderW == beforeW && _lastReminderH == beforeH)
+            {
+                // The region must cover popup + the pill strip below it (same
+                // total the size animation targets) — passing the popup height
+                // alone clipped the music/weather pill out of the region.
+                double totalBand = EstimateReminderPopupHeight() + App.WindowService.TaskbarHeightDips;
+                try { App.Window.ReassertVisibleRegion(true, totalBand); } catch { }
+            }
+        };
+        _reminderGuardTimer.Start();
+    }
+
+    private void StopReminderGuard()
+    {
+        _reminderGuardTimer?.Stop();
+        _reminderGuardTimer = null;
+    }
+
+    private void AnimateReminderPopup(bool show)
+    {
+        _reminderStoryboard?.Stop();
+        _reminderStoryboard = null;
+        var sb = new Storyboard();
+        double ms = 180;
+        var opacity = new DoubleAnimation
+        {
+            From = show ? 0.0 : 1.0,
+            To = show ? 1.0 : 0.0,
+            Duration = TimeSpan.FromMilliseconds(ms),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(opacity, ReminderPopup);
+        Storyboard.SetTargetProperty(opacity, "Opacity");
+        sb.Children.Add(opacity);
+        foreach (var axis in new[] { "ScaleX", "ScaleY" })
+        {
+            var scale = new DoubleAnimation
+            {
+                From = show ? 0.96 : 1.0,
+                To = show ? 1.0 : 0.96,
+                Duration = TimeSpan.FromMilliseconds(ms),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            Storyboard.SetTarget(scale, ReminderPopupTransform);
+            Storyboard.SetTargetProperty(scale, axis);
+            sb.Children.Add(scale);
+        }
+        var ty = new DoubleAnimation
+        {
+            From = show ? 12.0 : 0.0,
+            To = show ? 0.0 : 8.0,
+            Duration = TimeSpan.FromMilliseconds(ms),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(ty, ReminderPopupTransform);
+        Storyboard.SetTargetProperty(ty, "TranslateY");
+        sb.Children.Add(ty);
+        if (!show)
+        {
+            sb.Completed += (_, _) => ReminderPopup.Visibility = Visibility.Collapsed;
+        }
+        _reminderStoryboard = sb;
+        sb.Begin();
+    }
+
+    private void OnReminderCompleteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is TaskItem t)
+            App.ReminderService?.Complete(t);
+    }
+
+    private void OnReminderSnooze10Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is TaskItem t)
+            App.ReminderService?.Snooze(t, TimeSpan.FromMinutes(10));
+    }
+
+    private void OnReminderSnooze60Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is TaskItem t)
+            App.ReminderService?.Snooze(t, TimeSpan.FromHours(1));
+    }
+
+    private void OnReminderOpenClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is TaskItem t)
+            App.ReminderService?.Open(t);
     }
 
     private void ApplyCardStripPillHeight()
@@ -223,6 +461,11 @@ public sealed partial class PillDashboard : UserControl, IIslandWidget
             var layout = ResolveBluetoothPopupLayout();
             if (layout != _btPopupLayout)
                 ApplyBluetoothPopupLayout(layout, resizeRegion: true);
+        }
+        // Reminder big-pill width syncs live to pill composition (weather / music / pomo / shelf)
+        if (ReminderPopup.Visibility == Visibility.Visible && !App.IslandController.IsExpanded && !_shelfExpanded)
+        {
+            UpdateReminderPopupSize();
         }
     }
 

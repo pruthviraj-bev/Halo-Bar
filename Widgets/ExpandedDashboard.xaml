@@ -7,6 +7,7 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:helpers="using:DynamicIsland.Helpers"
     xmlns:local="using:DynamicIsland.Widgets"
+    xmlns:vm="using:DynamicIsland.ViewModels"
     xmlns:models="using:DynamicIsland.Models"
     xmlns:services="using:DynamicIsland.Services"
     xmlns:controls="using:DynamicIsland.Controls"
@@ -24,20 +25,21 @@
         <helpers:ClipboardPreviewConverter x:Key="ClipboardPreviewConverter" />
         <helpers:ClipboardTimestampConverter x:Key="ClipboardTimestampConverter" />
         <helpers:ClipboardItemVisibilityConverter x:Key="ClipboardItemVisibilityConverter" />
+        <helpers:BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
+        <helpers:InverseBooleanToVisibilityConverter x:Key="InverseBooleanToVisibilityConverter" />
+        <helpers:BooleanToChevronKindConverter x:Key="BooleanToChevronKindConverter" />
+        <helpers:BooleanNegationConverter x:Key="BooleanNegationConverter" />
 
-        <!-- Button styles inside cards -->
-        <Style x:Key="CardButtonStyle" TargetType="Button">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
-            <Setter Property="FontSize" Value="14" />
-            <Setter Property="Width" Value="32" />
-            <Setter Property="Height" Value="32" />
-            <Setter Property="CornerRadius" Value="16" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="VerticalAlignment" Value="Center" />
+        <SolidColorBrush x:Key="PagerDotSelectedBrush" Color="#F26522" />
+        <SolidColorBrush x:Key="PagerDotIdleBrush" Color="#7A7A7A" />
+        <Style x:Key="PagerDotStyle" TargetType="Button">
+            <Setter Property="Width" Value="9" />
+            <Setter Property="Height" Value="9" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
             <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="BorderThickness" Value="0" />
         </Style>
 
         <!-- Play/Pause circle button using Accent color -->
@@ -54,23 +56,9 @@
             <Setter Property="Padding" Value="0" />
         </Style>
 
-        <!-- PASS 4.1: Halo glass text input for the Focus edit state — replaces the native
-             TextBox/NumberBox chrome. Glass surface + subtle hairline edge + rounded corners,
-             so the field reads as part of the card, not a Windows Forms control. The default
-             template's focus border (now Azure-tinted app-wide) is the only focus indication. -->
-        <Style x:Key="FocusGlassInputStyle" TargetType="TextBox">
-            <Setter Property="Background" Value="{StaticResource Semantic.Surface.Glass}" />
-            <Setter Property="BorderBrush" Value="{StaticResource Semantic.Border.Subtle}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="{StaticResource Radius.Medium}" />
-            <Setter Property="Padding" Value="12,8" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
-            <Setter Property="UseSystemFocusVisuals" Value="False" />
-        </Style>
-
         <!-- PASS 4.1: H/M/S value fields — same glass surface, centered clean value display,
-             no native spinner arrows. Digits-only input enforced in code-behind. -->
+             no native spinner arrows. Digits-only input enforced in code-behind.
+             (FocusGlassInputStyle is now an app-global resource defined in App.xaml.) -->
         <Style x:Key="FocusHmsInputStyle" TargetType="TextBox"
                BasedOn="{StaticResource FocusGlassInputStyle}">
             <Setter Property="TextAlignment" Value="Center" />
@@ -319,7 +307,7 @@
         </ControlTemplate>
     </UserControl.Resources>
 
-    <Grid x:Name="RootLayoutGrid">
+    <Grid x:Name="RootLayoutGrid" KeyDown="RootLayoutGrid_KeyDown">
         <!-- PASS 8.1: minimal top bar — "Halo Bar" identity far left, Home action far right.
              PASS 8.1 FIX: the Pass 8 header had NO Height/VerticalAlignment, so the Grid
              stretched to the full 640 DIP dashboard and its VerticalAlignment="Center"
@@ -355,6 +343,7 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" MinHeight="320"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
         <!-- PASS 2 (V1 REDESIGN): asymmetric two-column composition of the four
              primary cards. Left column (2/5): Bluetooth (compact, Auto) over
@@ -362,7 +351,10 @@
              (3/5): Clipboard (fills — tall) over Music (Auto — wide/landscape).
              Gutters: Spacing.M (12) on both axes. Card surfaces, internal
              contents, the header zone, and the footer are untouched. -->
-        <Grid Grid.Row="0" ColumnDefinitions="2*,3*" ColumnSpacing="{StaticResource Spacing.M}">
+        <Grid x:Name="Page1" Grid.Row="0" ColumnDefinitions="2*,3*" ColumnSpacing="{StaticResource Spacing.M}">
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="Page1Transform" X="0" Y="0" />
+            </Grid.RenderTransform>
             <!-- LEFT column – Bluetooth (compact, top) + Focus Session (fills remaining height) -->
             <Grid Grid.Column="0" RowDefinitions="Auto,*" RowSpacing="{StaticResource Spacing.M}">
                 <!-- PASS 7 + 7.1: expanded Bluetooth card – data-bound to App.BluetoothService
@@ -918,7 +910,460 @@
             </Grid>
                 </Border>
             </Grid>
-        </Grid>
+                    </Grid>
+
+        <!-- PAGE 2: To-Do list. Sits in the same Row 0 cell as Page1 and is slid in/out
+             via its RenderTransform (see DashboardPager logic). -->
+        <controls:WidgetCard x:Name="Page2" Grid.Row="0" IsTabStop="False" EnableHover="False">
+            <controls:WidgetCard.RenderTransform>
+                <TranslateTransform x:Name="Page2Transform" X="620" Y="0" />
+            </controls:WidgetCard.RenderTransform>
+            <controls:WidgetCard.HeaderContent>
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <controls:AppIcon Kind="Bookmark" Width="16" Height="16" Fill="{ThemeResource AccentBrush}"/>
+                        <TextBlock Text="TO-DO" FontSize="12" FontWeight="Bold" Foreground="{ThemeResource TextSecondaryBrush}" CharacterSpacing="50"/>
+                        <TextBlock Text="{x:Bind RemainingCountText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextSecondaryBrush}" Opacity="0.7" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <!-- Toggles between list view and month-calendar view of the tasks -->
+                    <Button Grid.Column="1" x:Name="CalToggleBtn" Style="{StaticResource ClipFilterToggleStyle}"
+                            Padding="7,4" Click="CalToggle_Click" ToolTipService.ToolTip="Calendar view"
+                            VerticalAlignment="Center">
+                        <controls:AppIcon x:Name="CalToggleIcon" Kind="CalendarToday" Width="13" Height="13"
+                                          Fill="{ThemeResource TextSecondaryBrush}"/>
+                    </Button>
+                </Grid>
+            </controls:WidgetCard.HeaderContent>
+            <controls:WidgetCard.BodyContent>
+                <Grid RowDefinitions="Auto,*,Auto" Margin="4">
+                    <!-- Task composer (reusable control: collapsed trigger + expanded editor) -->
+                    <local:TaskComposer x:Name="Composer" Grid.Row="0" Margin="0,2,0,10"
+                                        TaskSaved="Composer_TaskSaved" CancelRequested="Composer_CancelRequested"
+                                        DeleteRequested="Composer_DeleteRequested"/>
+
+                    <!-- List -->
+                    <ScrollViewer Grid.Row="1" VerticalAlignment="Stretch" VerticalScrollBarVisibility="Auto"
+                                  Padding="0,0,6,4" Template="{StaticResource HaloScrollViewerTemplate}">
+                        <ItemsRepeater x:Name="TodoRepeater" ItemsSource="{x:Bind Tasks}">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Spacing="6" />
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate x:DataType="local:TaskItem">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Padding="9,7"
+                                          Background="{StaticResource Semantic.Surface.ClipItem}" CornerRadius="8"
+                                          Tag="{x:Bind}"
+                                          Tapped="TodoRow_Tapped"
+                                          PointerEntered="TodoCard_PointerEntered"
+                                          PointerExited="TodoCard_PointerExited">
+                                        <CheckBox Grid.Column="0" IsChecked="{x:Bind IsCompleted, Mode=TwoWay}"
+                                                   Checked="TodoCheck_Changed" Unchecked="TodoCheck_Changed" Tag="{x:Bind}"
+                                                   MinWidth="0" Padding="0"
+                                                   AutomationProperties.Name="{x:Bind Text}"
+                                                   VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                                <TextBlock Grid.Column="0" Text="{x:Bind Text}" FontSize="13"
+                                                           Foreground="{x:Bind TitleForeground, Mode=OneWay}"
+                                                           TextDecorations="{x:Bind TitleDecorations, Mode=OneWay}"
+                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                <controls:AppIcon Grid.Column="1" Kind="{x:Bind IsExpanded, Mode=OneWay, Converter={StaticResource BooleanToChevronKindConverter}}" Width="10" Height="10" Fill="{ThemeResource TextSecondaryBrush}" Opacity="0.55" VerticalAlignment="Center"
+                                                                  Visibility="{x:Bind HasDetails, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                            </Grid>
+                                            <!-- Overdue pill + meta: due tinted (overdue/today), reminder secondary -->
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Border Background="#33F28F3F" CornerRadius="4" Padding="5,1,5,2"
+                                                        Visibility="{x:Bind IsOverdue, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                    <TextBlock Text="OVERDUE" FontSize="9" FontWeight="SemiBold" Foreground="#FFF28F3F" CharacterSpacing="20"/>
+                                                </Border>
+                                                <StackPanel Orientation="Horizontal" Spacing="6"
+                                                            Visibility="{x:Bind HasMeta, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                    <TextBlock Text="{x:Bind DueDateText, Mode=OneWay}" FontSize="10.5"
+                                                               Foreground="{x:Bind DueBrush, Mode=OneWay}"
+                                                               Visibility="{x:Bind HasDue, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="·" FontSize="10.5" Foreground="{ThemeResource TextSecondaryBrush}"
+                                                               Visibility="{x:Bind HasDueAndReminder, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                                    <TextBlock Text="{x:Bind ReminderText, Mode=OneWay}" FontSize="10.5"
+                                                               Foreground="{ThemeResource TextSecondaryBrush}"
+                                                               Visibility="{x:Bind HasReminder, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                            </StackPanel>
+
+                                            <!-- Expanded details: note / priority / project / due / reminder -->
+                                            <StackPanel x:Name="TodoDetails" Spacing="5" Margin="1,7,0,0"
+                                                        Visibility="{x:Bind IsExpanded, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                <StackPanel.Transitions>
+                                                    <TransitionCollection>
+                                                        <RepositionThemeTransition IsStaggeringEnabled="False"/>
+                                                    </TransitionCollection>
+                                                </StackPanel.Transitions>
+                                                <Border Height="1" Background="{StaticResource Semantic.Border.Subtle}"/>
+                                                <Grid ColumnDefinitions="74,*" Visibility="{x:Bind HasNote, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                    <TextBlock Grid.Column="0" Text="NOTE" FontSize="9.5" CharacterSpacing="50"
+                                                               Foreground="{ThemeResource TextSecondaryBrush}" Opacity="0.8" VerticalAlignment="Top"/>
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind Description, Mode=OneWay}" FontSize="11.5"
+                                                               Foreground="{ThemeResource TextPrimaryBrush}" TextWrapping="Wrap"/>
+                                                </Grid>
+                                                <Grid ColumnDefinitions="74,*" Visibility="{x:Bind HasPriority, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                    <TextBlock Grid.Column="0" Text="PRIORITY" FontSize="9.5" CharacterSpacing="50"
+                                                               Foreground="{ThemeResource TextSecondaryBrush}" Opacity="0.8"/>
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind PriorityText}" FontSize="11.5"
+                                                               Foreground="{x:Bind PriorityBrush, Mode=OneWay}"/>
+                                                </Grid>
+                                                <Grid ColumnDefinitions="74,*" Visibility="{x:Bind HasProject, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                    <TextBlock Grid.Column="0" Text="PROJECT" FontSize="9.5" CharacterSpacing="50"
+                                                               Foreground="{ThemeResource TextSecondaryBrush}" Opacity="0.8"/>
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind Project, Mode=OneWay}" FontSize="11.5"
+                                                               Foreground="{ThemeResource TextPrimaryBrush}"/>
+                                                </Grid>
+                                                <Grid ColumnDefinitions="74,*" Visibility="{x:Bind HasDue, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                    <TextBlock Grid.Column="0" Text="DUE" FontSize="9.5" CharacterSpacing="50"
+                                                               Foreground="{ThemeResource TextSecondaryBrush}" Opacity="0.8"/>
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind DueDateText, Mode=OneWay}" FontSize="11.5"
+                                                               Foreground="{ThemeResource TextPrimaryBrush}"/>
+                                                </Grid>
+                                                <Grid ColumnDefinitions="74,*" Visibility="{x:Bind HasReminder, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                    <TextBlock Grid.Column="0" Text="REMINDER" FontSize="9.5" CharacterSpacing="50"
+                                                               Foreground="{ThemeResource TextSecondaryBrush}" Opacity="0.8"/>
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind ReminderText, Mode=OneWay}" FontSize="11.5"
+                                                               Foreground="{ThemeResource TextPrimaryBrush}"/>
+                                                </Grid>
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <!-- Three-dot: opens the task in the composer (delete lives inside the editor) -->
+                                        <!-- Column 2: priority flag beside always-visible options button -->
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <controls:AppIcon Kind="Flag" Width="14" Height="14" VerticalAlignment="Center"
+                                                              Fill="{x:Bind PriorityBrush, Mode=OneWay}"
+                                                              Visibility="{x:Bind HasPriority, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                            <Button x:Name="TodoRowMore" Style="{StaticResource CardButtonStyle}" Width="28" Height="28"
+                                                    Click="TodoEdit_Click" Tag="{x:Bind}"
+                                                    ToolTipService.ToolTip="Edit task">
+                                                <controls:AppIcon Kind="More" Width="14" Height="14" Fill="{ThemeResource TextSecondaryBrush}"/>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+                    </ScrollViewer>
+                    <Grid x:Name="TodoEmpty" Grid.Row="1" Visibility="Collapsed"
+                          HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <StackPanel Spacing="12" HorizontalAlignment="Center">
+                            <controls:AppIcon Kind="Checkmark" Width="28" Height="28" Opacity="0.55"
+                                              Fill="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="No tasks yet" FontSize="14" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="Add your first task and keep your day organized."
+                                       FontSize="11" Foreground="{ThemeResource TextSecondaryBrush}"
+                                       HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="220" TextAlignment="Center"/>
+                            <Button HorizontalAlignment="Center" Click="EmptyAdd_Click"
+                                    Background="{ThemeResource AccentBrush}" Foreground="White"
+                                    BorderThickness="0" CornerRadius="8" Height="32" Padding="14,0">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <controls:AppIcon Kind="Add" Width="13" Height="13" Fill="White"/>
+                                    <TextBlock Text="Add task" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Status row: undo chip (left) + clear-completed (right).
+                         Undo appears for ~6s after a delete; clear-completed
+                         appears only when finished tasks exist. -->
+                    <Grid Grid.Row="2" Margin="2,4,2,0" ColumnDefinitions="*,Auto"
+                          Visibility="Collapsed" x:Name="TodoStatusRow">
+                        <Button Grid.Column="0" x:Name="UndoDeleteBtn" HorizontalAlignment="Left"
+                                Style="{StaticResource ClipFilterToggleStyle}" Padding="10,4"
+                                Click="UndoDelete_Click" Visibility="Collapsed"
+                                ToolTipService.ToolTip="Put the deleted task back">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <controls:AppIcon Kind="Reset" Width="12" Height="12" Fill="{ThemeResource AccentBrush}"/>
+                                <TextBlock x:Name="UndoDeleteText" FontSize="11" VerticalAlignment="Center"
+                                           Foreground="{ThemeResource TextSecondaryBrush}"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="1" x:Name="ClearCompletedBtn" Style="{StaticResource ClipFilterToggleStyle}"
+                                Padding="10,4" Click="ClearCompleted_Click" Visibility="Collapsed"
+                                ToolTipService.ToolTip="Remove all completed tasks">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <controls:AppIcon Kind="Delete" Width="12" Height="12" Fill="{ThemeResource TextSecondaryBrush}"/>
+                                <TextBlock x:Name="ClearCompletedText" FontSize="11" VerticalAlignment="Center"
+                                           Foreground="{ThemeResource TextSecondaryBrush}"/>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <!-- Calendar view overlay: replaces composer + list while open.
+                         Weekday header, month grid and day list are built in code-behind.
+                     The month grid is the flexible row — the day list keeps a fixed,
+                     always-visible height so at least a few task cards show. -->
+                    <Grid x:Name="CalPanel" Grid.Row="0" Grid.RowSpan="3" Visibility="Collapsed"
+                          RowDefinitions="Auto,Auto,*,Auto" Margin="2,2,2,4">
+                        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,4">
+                            <Button Grid.Column="0" x:Name="CalPrevBtn" Style="{StaticResource ClipFilterToggleStyle}"
+                                    Padding="8,4" Click="CalPrev_Click" ToolTipService.ToolTip="Previous month">
+                                <controls:AppIcon Kind="ChevronLeft" Width="12" Height="12" Fill="{ThemeResource TextSecondaryBrush}"/>
+                            </Button>
+                            <TextBlock Grid.Column="1" x:Name="CalMonthLabel" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource TextPrimaryBrush}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Button Grid.Column="2" x:Name="CalNextBtn" Style="{StaticResource ClipFilterToggleStyle}"
+                                    Padding="8,4" Click="CalNext_Click" ToolTipService.ToolTip="Next month">
+                                <controls:AppIcon Kind="ChevronRight" Width="12" Height="12" Fill="{ThemeResource TextSecondaryBrush}"/>
+                            </Button>
+                        </Grid>
+
+                        <Grid Grid.Row="1" x:Name="CalWeekdays" Margin="2,0,2,2"/>
+                        <Grid Grid.Row="2" x:Name="CalGrid"/>
+
+                        <StackPanel Grid.Row="3" Spacing="4" Margin="0,4,0,0">
+                            <Border Height="1" Background="{StaticResource Semantic.Border.Subtle}"/>
+                            <TextBlock x:Name="CalDayTitle" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource TextSecondaryBrush}" CharacterSpacing="30"/>
+                            <ScrollViewer Height="148" VerticalScrollBarVisibility="Auto"
+                                          Padding="0,0,6,0" Template="{StaticResource HaloScrollViewerTemplate}">
+                                <StackPanel x:Name="CalDayList" Spacing="5"/>
+                            </ScrollViewer>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </controls:WidgetCard.BodyContent>
+        </controls:WidgetCard>
+
+        <!-- ══════════ PAGE 3 — APP USAGE (V1.1) ══════════
+             Foreground app usage from AppUsageService, aggregated by
+             AppUsageViewModel. Calm, glanceable: period pills → total →
+             search/sort → top-app rows with usage bars. -->
+        <controls:WidgetCard x:Name="Page3" Grid.Row="0" IsTabStop="False" EnableHover="False">
+            <controls:WidgetCard.RenderTransform>
+                <TranslateTransform x:Name="Page3Transform" X="1240" Y="0" />
+            </controls:WidgetCard.RenderTransform>
+            <controls:WidgetCard.HeaderContent>
+                <Grid VerticalAlignment="Center">
+                    <StackPanel VerticalAlignment="Center" Spacing="2">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <controls:AppIcon Kind="Stats" Width="14" Height="14" Fill="{ThemeResource AccentBrush}"/>
+                            <TextBlock Text="APP USAGE" FontSize="12" FontWeight="Bold" Foreground="{ThemeResource TextSecondaryBrush}" CharacterSpacing="50"/>
+                        </StackPanel>
+                        <TextBlock Text="{x:Bind Usage.PeriodSubtitle, Mode=OneWay}" FontSize="10"
+                                   Foreground="{ThemeResource TextSecondaryBrush}" Opacity="0.8" Margin="20,0,0,0"/>
+                    </StackPanel>
+                    <Button HorizontalAlignment="Right" VerticalAlignment="Center"
+                            Background="Transparent" BorderThickness="0" Padding="6"
+                            Click="UsageStats_Click" ToolTipService.ToolTip="Usage stats graph">
+                        <controls:AppIcon Kind="Stats" Width="16" Height="16" Fill="{ThemeResource AccentBrush}"/>
+                    </Button>
+                </Grid>
+            </controls:WidgetCard.HeaderContent>
+            <controls:WidgetCard.BodyContent>
+                <Grid Margin="4">
+
+                    <!-- ═══ Normal usage view ═══ -->
+                    <Grid x:Name="UsageNormalView" RowDefinitions="Auto,Auto,*,Auto">
+                        <!-- Total usage (left) + most used (right) -->
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="2,0,2,12">
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="TOTAL USAGE" FontSize="10" CharacterSpacing="60"
+                                           Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                <TextBlock Text="{x:Bind Usage.TotalText, Mode=OneWay}" Style="{StaticResource Type.LargeNumber}"
+                                           Foreground="{ThemeResource TextPrimaryBrush}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Bottom" Margin="0,0,4,6">
+                                <TextBlock Text="MOST USED" FontSize="10" CharacterSpacing="60" Opacity="0.7"
+                                           Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                <TextBlock Text="{x:Bind Usage.MostUsedText, Mode=OneWay}" FontSize="14" FontWeight="SemiBold"
+                                           Foreground="{ThemeResource TextPrimaryBrush}"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Search -->
+                        <TextBox Grid.Row="1" x:Name="UsageSearchBox" Style="{StaticResource FocusGlassInputStyle}"
+                                 PlaceholderText="Search apps" Height="34" FontSize="12" Padding="12,7"
+                                 TextChanged="UsageSearch_TextChanged" Margin="0,0,0,10"/>
+
+                        <!-- Application rows -->
+                        <ScrollViewer Grid.Row="2" VerticalAlignment="Stretch" VerticalScrollBarVisibility="Auto"
+                                      Padding="0,0,6,4" Template="{StaticResource HaloScrollViewerTemplate}"
+                                      Visibility="{x:Bind Usage.IsEmpty, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
+                            <ItemsControl x:Name="UsageList" ItemsSource="{x:Bind Usage.Rows}" Margin="0,0,0,4">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:AppUsageRow">
+                                        <StackPanel Background="{StaticResource Semantic.Surface.ClipItem}"
+                                                    CornerRadius="8" Margin="0,0,0,6" Padding="9,7">
+                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                                <Border Grid.Column="0" Width="30" Height="30" CornerRadius="8"
+                                                        Background="#12FFFFFF" VerticalAlignment="Center">
+                                                    <Grid>
+                                                        <Image Source="{x:Bind Icon, Mode=OneWay}" Stretch="Uniform" Margin="3"
+                                                               Visibility="{x:Bind Icon, Mode=OneWay, Converter={StaticResource NullToVisibilityConverter}}"/>
+                                                        <TextBlock Text="{x:Bind Initial}" FontSize="13" FontWeight="SemiBold"
+                                                                   Foreground="{ThemeResource AccentBrush}"
+                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                   Visibility="{x:Bind Icon, Mode=OneWay, Converter={StaticResource NullToVisibilityInverseConverter}}"/>
+                                                    </Grid>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="5">
+                                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                        <TextBlock Grid.Column="0" Text="{x:Bind DisplayName}" FontSize="12.5"
+                                                                   Foreground="{ThemeResource TextPrimaryBrush}"
+                                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                        <TextBlock Grid.Column="1" Text="{x:Bind DurationText, Mode=OneWay}" FontSize="11"
+                                                                   Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                                    </Grid>
+                                                    <Grid Height="4" CornerRadius="2"
+                                                          Background="{StaticResource Semantic.Surface.Raised}">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="{x:Bind BarFill, Mode=OneWay}"/>
+                                                            <ColumnDefinition Width="{x:Bind BarTrack, Mode=OneWay}"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Background="{ThemeResource AccentBrush}" CornerRadius="2"/>
+                                                    </Grid>
+                                                </StackPanel>
+                                                <!-- Expand chevron (only when browser has websites) -->
+                                                <Button Grid.Column="2" Width="24" Height="24"
+                                                        Background="Transparent" BorderThickness="0" Padding="4"
+                                                        Click="UsageExpand_Click" Tag="{x:Bind}"
+                                                        Visibility="{x:Bind HasWebsites, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                        ToolTipService.ToolTip="Show websites">
+                                                    <TextBlock Text="{x:Bind ExpandGlyph, Mode=OneWay}" FontSize="9"
+                                                               Foreground="{ThemeResource TextSecondaryBrush}"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Button>
+                                            </Grid>
+                                            <!-- Website drill-down (visible when expanded) -->
+                                            <StackPanel Margin="40,6,0,0" Spacing="3"
+                                                        Visibility="{x:Bind IsExpanded, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                <TextBlock Text="MOST USED WEBSITES" FontSize="9" CharacterSpacing="50"
+                                                           Foreground="{ThemeResource TextSecondaryBrush}" Opacity="0.7" Margin="0,0,0,3"/>
+                                                <ItemsControl ItemsSource="{x:Bind WebsiteSubRows}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:WebsiteUsageRow">
+                                                            <Grid ColumnDefinitions="Auto,*,Auto" Height="24" VerticalAlignment="Center" ColumnSpacing="8">
+                                                                <Ellipse Grid.Column="0" Width="18" Height="18" VerticalAlignment="Center"
+                                                                         Fill="{x:Bind TileBrush}"/>
+                                                                <TextBlock Grid.Column="0" Text="{x:Bind Initial}" FontSize="9" FontWeight="Bold"
+                                                                           Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                <TextBlock Grid.Column="1" Text="{x:Bind ShortLabel}" FontSize="11"
+                                                                           Foreground="{ThemeResource TextPrimaryBrush}" Opacity="0.85"
+                                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                                <TextBlock Grid.Column="2" Text="{x:Bind DurationText}" FontSize="10.5"
+                                                                           Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+
+                        <!-- Empty state -->
+                        <StackPanel Grid.Row="2" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Visibility="{x:Bind Usage.IsEmpty, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <controls:AppIcon Kind="Stats" Width="28" Height="28" Opacity="0.55"
+                                              Fill="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="No usage recorded yet" FontSize="14" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="Halo Bar tracks the foreground app automatically."
+                                       FontSize="11" Foreground="{ThemeResource TextSecondaryBrush}"
+                                       HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="240" TextAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- View details (muted placeholder, V1) -->
+                        <TextBlock Grid.Row="3" Text="View details →" FontSize="11" Opacity="0.5"
+                                   Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Right"
+                                   Margin="0,6,4,0"/>
+                    </Grid>
+
+                    <!-- ═══ Stats graph view (two equal rows) ═══ -->
+                    <Grid x:Name="UsageStatsView" RowDefinitions="*,*" Margin="2,0,2,0"
+                          Visibility="Collapsed">
+
+                        <!-- ═══ TOP: Bar chart with filters ═══ -->
+                        <Grid Grid.Row="0" RowDefinitions="Auto,Auto,*" Margin="0,4,0,0">
+                            <!-- Filter pills + back -->
+                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="UsageStatsToday" Style="{StaticResource ClipFilterToggleStyle}"
+                                            Padding="10,4" Content="Today" Tag="Today" Click="UsageStatsRange_Click"/>
+                                    <Button x:Name="UsageStats7D" Style="{StaticResource ClipFilterToggleStyle}"
+                                            Padding="10,4" Content="7D" Tag="7D" Click="UsageStatsRange_Click"/>
+                                    <Button x:Name="UsageStats30D" Style="{StaticResource ClipFilterToggleStyle}"
+                                            Padding="10,4" Content="30D" Tag="30D" Click="UsageStatsRange_Click"/>
+                                    <Button x:Name="UsageStats90D" Style="{StaticResource ClipFilterToggleStyle}"
+                                            Padding="10,4" Content="90D" Tag="90D" Click="UsageStatsRange_Click"/>
+                                    <Button x:Name="UsageStatsAll" Style="{StaticResource ClipFilterToggleStyle}"
+                                            Padding="10,4" Content="All" Tag="All" Click="UsageStatsRange_Click"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Style="{StaticResource ClipFilterToggleStyle}"
+                                        Padding="8,4" Click="UsageStatsBack_Click" ToolTipService.ToolTip="Back to apps">
+                                    <controls:AppIcon Kind="Dismiss" Width="12" Height="12" Fill="{ThemeResource TextSecondaryBrush}"/>
+                                </Button>
+                            </Grid>
+
+                            <!-- Period total -->
+                            <TextBlock Grid.Row="1" x:Name="UsageStatsPeriodTotal" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource TextPrimaryBrush}" Margin="0,0,0,8"/>
+
+                            <!-- Bar chart -->
+                            <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Disabled" VerticalAlignment="Bottom">
+                                <Grid x:Name="UsageBarChart" Height="120" VerticalAlignment="Bottom"/>
+                            </ScrollViewer>
+                        </Grid>
+
+                        <!-- ═══ BOTTOM: Apps used (descending by usage) ═══ -->
+                        <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="0,14,0,0">
+                            <Border Grid.Row="0" Height="1" Background="{StaticResource Semantic.Border.Subtle}" Margin="0,0,0,8"/>
+                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+                                <TextBlock Grid.Column="0" Text="APPS USED" FontSize="10" CharacterSpacing="60"
+                                           Foreground="{ThemeResource TextSecondaryBrush}"/>
+                                <TextBlock x:Name="UsageStatsAppCount" FontSize="10" Opacity="0.6"
+                                           Foreground="{ThemeResource TextSecondaryBrush}"/>
+                            </Grid>
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                                          Padding="0,0,6,0" Template="{StaticResource HaloScrollViewerTemplate}">
+                                <ItemsControl x:Name="UsageStatsAppList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:AppUsageRow">
+                                            <Grid ColumnDefinitions="Auto,*,Auto" Height="30" VerticalAlignment="Center" ColumnSpacing="10">
+                                                <Border Grid.Column="0" Width="24" Height="24" CornerRadius="6"
+                                                        Background="#12FFFFFF" VerticalAlignment="Center">
+                                                    <Grid>
+                                                        <Image Source="{x:Bind Icon, Mode=OneWay}" Stretch="Uniform" Margin="2"
+                                                               Visibility="{x:Bind Icon, Mode=OneWay, Converter={StaticResource NullToVisibilityConverter}}"/>
+                                                        <TextBlock Text="{x:Bind Initial}" FontSize="10" FontWeight="SemiBold"
+                                                                   Foreground="{ThemeResource AccentBrush}"
+                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                   Visibility="{x:Bind Icon, Mode=OneWay, Converter={StaticResource NullToVisibilityInverseConverter}}"/>
+                                                    </Grid>
+                                                </Border>
+                                                <TextBlock Grid.Column="1" Text="{x:Bind DisplayName}" FontSize="12"
+                                                           Foreground="{ThemeResource TextPrimaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="2" Text="{x:Bind DurationText, Mode=OneWay}" FontSize="11"
+                                                           Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Grid>
+                    </Grid>
+                </Grid>
+            </controls:WidgetCard.BodyContent>
+        </controls:WidgetCard>
+
+        <!-- Pager dots — hover + scroll over this strip to switch pages -->
+        <Border Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="16,6"
+                Background="Transparent" PointerWheelChanged="PagerArea_PointerWheelChanged">
+            <StackPanel x:Name="PagerDots" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8"/>
+        </Border>
 
         <!-- PASS 8: footer — two clearly separated groups. LEFT: system metrics
              RAM → CPU → DISK (Fluent icons + label + value, ~10 DIP compact units).
