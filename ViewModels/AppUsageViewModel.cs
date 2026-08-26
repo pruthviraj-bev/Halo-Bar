@@ -371,11 +371,17 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
     /// <summary>Marks rows whose AppId is a supported browser with website data.</summary>
     private void UpdateHasWebsites()
     {
+        var session = _websiteService.CurrentSession;
         foreach (var row in Rows)
         {
             var hasData = _websiteService.Records.Any(
                 r => r.Browser.Equals(row.AppId, StringComparison.OrdinalIgnoreCase)
                      && r.Date >= _windowStart);
+            // Also check the in-flight session (not yet committed to Records).
+            if (!hasData && session.HasValue
+                && session.Value.Browser.Equals(row.AppId, StringComparison.OrdinalIgnoreCase)
+                && session.Value.Domain.Length > 0)
+                hasData = true;
             row.HasWebsites = hasData;
         }
     }
