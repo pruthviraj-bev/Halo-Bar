@@ -61,6 +61,10 @@ public static class AppSettings
     public static bool RssAutoRefreshEnabled { get; private set; } = true;
     public static int RssAutoRefreshMinutes { get; private set; } = 15;
 
+    // Website tracking via browser extension (Native Messaging).
+    public static bool WebsiteTrackingEnabled { get; private set; } = false;
+    public static string WebsiteTrackingExtensionId { get; private set; } = "";
+
     private sealed class AppSettingsFile
     {
         public bool StartWithWindows { get; set; }
@@ -82,6 +86,8 @@ public static class AppSettings
         public bool? RssSidebarCollapsed { get; set; }
         public bool? RssAutoRefreshEnabled { get; set; }
         public int? RssAutoRefreshMinutes { get; set; }
+        public bool? WebsiteTrackingEnabled { get; set; }
+        public string? WebsiteTrackingExtensionId { get; set; }
     }
 
     /// <summary>
@@ -137,6 +143,8 @@ public static class AppSettings
             if (data.RssAutoRefreshEnabled.HasValue) RssAutoRefreshEnabled = data.RssAutoRefreshEnabled.Value;
             if (data.RssAutoRefreshMinutes.HasValue)
                 RssAutoRefreshMinutes = Math.Clamp(data.RssAutoRefreshMinutes.Value, 1, 1440);
+            if (data.WebsiteTrackingEnabled.HasValue) WebsiteTrackingEnabled = data.WebsiteTrackingEnabled.Value;
+            if (!string.IsNullOrWhiteSpace(data.WebsiteTrackingExtensionId)) WebsiteTrackingExtensionId = data.WebsiteTrackingExtensionId;
         }
         catch (Exception ex)
         {
@@ -173,6 +181,8 @@ public static class AppSettings
                 RssSidebarCollapsed = RssSidebarCollapsed,
                 RssAutoRefreshEnabled = RssAutoRefreshEnabled,
                 RssAutoRefreshMinutes = RssAutoRefreshMinutes,
+                WebsiteTrackingEnabled = WebsiteTrackingEnabled,
+                WebsiteTrackingExtensionId = WebsiteTrackingExtensionId,
             };
             File.WriteAllText(SettingsFile, JsonSerializer.Serialize(data, SerializerOptions));
         }
@@ -345,6 +355,23 @@ public static class AppSettings
         int clamped = Math.Clamp(minutes, 1, 1440);
         if (RssAutoRefreshMinutes == clamped) return;
         RssAutoRefreshMinutes = clamped;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public static void SetWebsiteTrackingEnabled(bool value)
+    {
+        if (WebsiteTrackingEnabled == value) return;
+        WebsiteTrackingEnabled = value;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public static void SetWebsiteTrackingExtensionId(string id)
+    {
+        var trimmed = (id ?? "").Trim();
+        if (string.Equals(WebsiteTrackingExtensionId, trimmed, StringComparison.Ordinal)) return;
+        WebsiteTrackingExtensionId = trimmed;
         Save();
         Changed?.Invoke();
     }

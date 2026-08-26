@@ -2,26 +2,18 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading;
 using DynamicIsland.Helpers;
 
 namespace DynamicIsland.Services;
 
 /// <summary>
-/// Tracks ACTIVE website usage: time is counted only while a supported
-/// browser owns the foreground AND its active tab's domain is resolved.
-/// Tab switches switch the tracked domain; losing foreground stops
-/// accumulation entirely. Application usage in AppUsageService is
-/// completely independent — website tracking is an additive enhancement
-/// and every failure path simply skips an interval.
-///
-/// Mechanism: a dedicated low-priority poll thread (UI Automation queries
-/// are blocking COM calls — they must never run on Halo's UI thread).
-/// While the foreground app is a known browser, the thread reads the
-/// address bar through the accessibility tree (ValuePattern — exposed by
-/// Chromium browsers and Firefox) every 2 s, normalizes it to a bare
-/// domain, and accumulates wall-time into per-day aggregates.
+/// Tracks website usage via the Halo Bar browser extension. The extension
+/// sends active-tab data through Native Messaging to a host process, which
+/// writes a JSON-lines file to <c>%LOCALAPPDATA%\DynamicIsland\website-stream.json</c>.
+/// This service polls that file every 2 seconds, resolves the active domain,
+/// and accumulates wall-time into per-day aggregates.
 ///
 /// Persistence: aggregated per (date, domain, browser) — no URLs, no
 /// history. Atomic writes on a 60 s cadence + exit flush; records older
@@ -33,27 +25,23 @@ public sealed class WebsiteUsageService
     private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(60);
     private const int RetentionDays = 35;
 
-    /// <summary>Browsers whose active tab can be resolved through UIA.</summary>
-    private static readonly HashSet<string> SupportedBrowsers = new(StringComparer.OrdinalIgnoreCase)
-    { "chrome", "msedge", "brave", "firefox", "opera", "vivaldi", "chromium", "arc" };
+    private static readonly string StreamFile = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "DynamicIsland", "website-stream.json");
 
-    private readonly AppUsageService _appUsage;
     private readonly List<WebsiteRecord> _records = new();
     private readonly object _gate = new();
 
     private Thread? _thread;
     private volatile bool _running;
+    public bool IsRunning => _running;
 
-    // In-flight session (browser foreground + domain resolved).
+    // In-flight session (extension reporting a domain).
     private string _openDomain = "";
     private string _openBrowser = "";
     private double _openSeconds;
     private DateTime _openDate;
-    
-    public WebsiteUsageService(AppUsageService appUsage)
-    {
-        _appUsage = appUsage ?? throw new ArgumentNullException(nameof(appUsage));
-    }
+    private DateTime _lastStreamRead = DateTime.MinValue;
 
     /// <summary>Aggregated records (Pass 2 ViewModel aggregation source).</summary>
     public IReadOnlyList<WebsiteRecord> Records { get { lock (_gate) return _records.ToList(); } }
@@ -81,8 +69,6 @@ public sealed class WebsiteUsageService
 
             if (snapshot.OpenSession != null)
             {
-                // Committed AS-IS with its persisted EndTime — time while
-                // Halo Bar was closed is never invented.
                 _records.Add(snapshot.OpenSession);
                 Logger.Info($"[WEBSITE] recovered open session '{snapshot.OpenSession.Domain}' " +
                             $"{FormatDuration(snapshot.OpenSession.DurationSeconds)}");
@@ -92,13 +78,14 @@ public sealed class WebsiteUsageService
         _running = true;
         _thread = new Thread(Loop) { IsBackground = true, Name = "WebsiteUsageTracker", Priority = ThreadPriority.BelowNormal };
         _thread.Start();
-        Logger.Info($"[WEBSITE] tracking started (2s poll, browsers: {string.Join(", ", SupportedBrowsers)}, records={_records.Count})");
+        Logger.Info($"[WEBSITE] tracking started via browser extension (2s poll, records={_records.Count})");
     }
 
     public void Stop()
     {
         _running = false;
         Flush();
+        Logger.Info("[WEBSITE] tracking stopped");
     }
 
     /// <summary>Immediate persist (exit hook).</summary>
@@ -137,8 +124,6 @@ public sealed class WebsiteUsageService
     private void Loop()
     {
         Logger.Info("[WEBSITE] poll thread alive");
-        // COM is auto-initialized by the runtime on interop; sleep in short
-        // slices so Stop() is honored quickly.
         while (_running)
         {
             try { Poll(); MaybeFlush(); }
@@ -160,32 +145,24 @@ public sealed class WebsiteUsageService
         _lastPoll = now;
         if (delta < 0 || delta > 10) delta = PollInterval.TotalSeconds;
 
-        var appId = _appUsage.CurrentForegroundAppId;
-        if (appId == null || !SupportedBrowsers.Contains(appId))
+        // Read the stream file written by the native messaging host.
+        var update = ReadStreamFile();
+        if (update == null)
         {
             CloseOpenSession();
             return;
         }
 
-        var hwnd = _appUsage.CurrentForegroundHwnd;
-        if (hwnd == IntPtr.Zero) { CloseOpenSession(); return; }
+        var domain = update.Value.Domain;
+        var browser = update.Value.Browser;
 
-        // Midnight split (same semantics as the app-usage engine).
+        // Midnight split.
         if (_openDomain.Length > 0 && _openDate != now.Date)
             CloseOpenSession();
 
-        var domain = QueryActiveDomain(hwnd);
-        Helpers.Logger.Info($"[WEBSITE-DIAG] app={appId} hwnd={hwnd} domain='{domain ?? "null"}'");
-        if (domain == null)
-        {
-            // Detection failed this interval — skip accumulation, keep the
-            // session open in case the next poll succeeds.
-            return;
-        }
-
         lock (_gate)
         {
-            if (_openDomain == domain && _openBrowser == appId && _openDate == now.Date)
+            if (_openDomain == domain && _openBrowser == browser && _openDate == now.Date)
             {
                 _openSeconds += delta;
                 _dirtyFlag = true;
@@ -195,11 +172,52 @@ public sealed class WebsiteUsageService
             // Domain/tab/browser changed → close + open.
             CommitOpenLocked();
             _openDomain = domain;
-            _openBrowser = appId;
+            _openBrowser = browser;
             _openDate = now.Date;
             _openSeconds = delta;
             _dirtyFlag = true;
-            Logger.Info($"[WEBSITE] active: {domain} ({appId})");
+            Logger.Info($"[WEBSITE] active: {domain} ({browser})");
+        }
+    }
+
+    /// <summary>
+    /// Reads the latest entry from the stream file. The native host writes
+    /// JSON lines; we read the LAST line as the most recent active tab.
+    /// Returns null if the file is missing, empty, or unreadable.
+    /// </summary>
+    private (string Domain, string Browser)? ReadStreamFile()
+    {
+        try
+        {
+            if (!File.Exists(StreamFile)) return null;
+
+            // Read last line (most recent entry). The file may be mid-write
+            // by the host, so tolerate partial reads.
+            string? lastLine = null;
+            using (var stream = new FileStream(StreamFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream))
+            {
+                while (!reader.EndOfStream)
+                {
+                    var line = reader.ReadLine();
+                    if (!string.IsNullOrWhiteSpace(line))
+                        lastLine = line;
+                }
+            }
+
+            if (lastLine == null) return null;
+
+            using var doc = JsonDocument.Parse(lastLine);
+            var root = doc.RootElement;
+            var domain = root.GetProperty("domain").GetString() ?? "";
+            var browser = root.GetProperty("browser").GetString() ?? "unknown";
+
+            if (string.IsNullOrWhiteSpace(domain) || domain.Length < 2) return null;
+            return (domain.ToLowerInvariant(), browser.ToLowerInvariant());
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -254,161 +272,4 @@ public sealed class WebsiteUsageService
         var ts = TimeSpan.FromSeconds(Math.Max(0, seconds));
         return ts.TotalHours >= 1 ? $"{(int)ts.TotalHours}h {ts.Minutes:D2}m" : $"{ts.Minutes}m {ts.Seconds:D2}s";
     }
-
-    // ── Active-tab domain via UI Automation ───────────────────────────────
-
-    // UIA property/pattern/scope ids (UIAutomationClient.h).
-    private const int UIA_ControlTypePropertyId = 30003;
-    private const int UIA_EditControlTypeId = 50004;
-    private const int UIA_ValuePatternId = 10022;
-    private const int TreeScope_Descendants = 4;
-
-    /// <summary>
-    /// Resolves the active website from the browser's window title.
-    /// Chromium/Firefox titles follow "Page Title - Browser Name" — the page
-    /// title is extracted by stripping the browser suffix. This is the
-    /// pragmatic V1 approach: approximate but zero-overhead and works for
-    /// all browsers. UIA omnibox reading is a future upgrade (Chromium
-    /// exposes placeholder text, not the URL, via UIA Value).
-    /// </summary>
-    private static string? QueryActiveDomain(IntPtr browserHwnd)
-    {
-        try
-        {
-            var buffer = new char[512];
-            int len = GetWindowText(browserHwnd, buffer, buffer.Length);
-            if (len == 0) return null;
-            var title = new string(buffer, 0, len);
-
-            // Strip the browser suffix: the last " - " or " — " segment is
-            // always the browser name (" - Brave", " - Google Chrome", …).
-            // Find whichever separator comes LAST and strip from there —
-            // sequential stripping can eat the site name (e.g. " - YouTube")
-            // if it appears before the browser suffix.
-            int lastHyphen = title.LastIndexOf(" - ", StringComparison.Ordinal);
-            int lastEmDash = title.LastIndexOf(" — ", StringComparison.Ordinal);
-            int lastSep = Math.Max(lastHyphen, lastEmDash);
-            if (lastSep > 0) title = title.Substring(0, lastSep);
-
-            title = title.Trim();
-            if (title.Length < 2) return null;
-
-            // Try direct domain extraction (some titles ARE the domain).
-            if (TryExtractDomain(title, out var domain)) return domain;
-
-            // Map known title suffixes to their domain — YouTube videos show
-            // "Video Title - YouTube", X posts show "User on X", etc. Without
-            // this each unique title would be a separate "domain", fragmenting
-            // the time across dozens of entries.
-            if (TryMapTitleToDomain(title, out var mapped)) return mapped;
-
-            // Otherwise use a sanitized title as the site identifier.
-            var clean = title.ToLowerInvariant().TrimStart('-', ' ', '|');
-            if (clean.Length < 2) return null;
-            return clean.Length > 40 ? clean[..37] + "..." : clean;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetWindowText(IntPtr hWnd, char[] lpString, int nMaxCount);
-
-    /// <summary>
-    /// Normalizes an address-bar value to a bare host: strips scheme,
-    /// "www.", path/query and port. Values that don't look like a host
-    /// (plain search terms) are rejected.
-    /// </summary>
-    public static bool TryExtractDomain(string raw, out string domain)
-    {
-        domain = "";
-        if (string.IsNullOrWhiteSpace(raw)) return false;
-
-        var s = raw.Trim();
-        int scheme = s.IndexOf("://", StringComparison.Ordinal);
-        if (scheme >= 0) s = s.Substring(scheme + 3);
-        s = s.TrimStart();
-
-        int slash = s.IndexOf('/');
-        if (slash >= 0) s = s.Substring(0, slash);
-        int port = s.IndexOf(':');
-        if (port >= 0) s = s.Substring(0, port);
-
-        if (s.Length < 3 || s.Contains(' ') || !s.Contains('.')) return false;
-        if (s.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
-            s = s.Substring(4);
-
-        s = s.ToLowerInvariant();
-        if (s.Length < 3 || s.Contains(' ')) return false;
-
-        domain = s;
-        return true;
-    }
-
-    /// <summary>
-    /// Maps well-known page-title suffixes to their domain. Without this,
-    /// every YouTube video title, X post, etc. becomes a separate "domain"
-    /// fragmenting browser time across dozens of invisible entries.
-    /// </summary>
-    private static readonly (string Suffix, string Domain)[] TitleSuffixMap =
-    {
-        (" - YouTube Music", "music.youtube.com"),
-        (" - YouTube", "youtube.com"),
-        (" | YouTube", "youtube.com"),
-        (" - YouTube TV", "tv.youtube.com"),
-        (" on X", "x.com"),
-        (" / X", "x.com"),
-        (" - X", "x.com"),
-        (" - Twitter", "x.com"),
-        (" - Reddit", "reddit.com"),
-        (" - GitHub", "github.com"),
-        (" - Stack Overflow", "stackoverflow.com"),
-        (" - Wikipedia", "wikipedia.org"),
-        (" - Amazon.com", "amazon.com"),
-        (" - Netflix", "netflix.com"),
-        (" - Spotify", "spotify.com"),
-        (" - Google", "google.com"),
-        (" - Google Maps", "maps.google.com"),
-        (" - Google Drive", "drive.google.com"),
-        (" - Gmail", "mail.google.com"),
-        (" - Discord", "discord.com"),
-        (" - Twitch", "twitch.tv"),
-        (" - LinkedIn", "linkedin.com"),
-        (" - Medium", "medium.com"),
-        (" - Notion", "notion.so"),
-        (" - Figma", "figma.com"),
-        (" - ChatGPT", "chatgpt.com"),
-        (" - Perplexity", "perplexity.ai"),
-        (" - Instagram", "instagram.com"),
-        (" - Facebook", "facebook.com"),
-        (" - Pinterest", "pinterest.com"),
-        (" - IMDb", "imdb.com"),
-        (" - Steam", "store.steampowered.com"),
-        (" - Hacker News", "news.ycombinator.com"),
-        (" - DigitalOcean", "digitalocean.com"),
-        (" - MDN Web Docs", "developer.mozilla.org"),
-        (" - GeeksforGeeks", "geeksforgeeks.org"),
-        (" - LeetCode", "leetcode.com"),
-        (" - HackerRank", "hackerrank.com"),
-    };
-
-    private static bool TryMapTitleToDomain(string title, out string domain)
-    {
-        domain = "";
-        // Check longest suffixes first (e.g. "YouTube Music" before "YouTube").
-        foreach (var (suffix, dom) in TitleSuffixMap)
-        {
-            if (title.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-            {
-                domain = dom;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static string TruncateForLog(string s)
-        => s.Length <= 80 ? s : s[..77] + "...";
 }

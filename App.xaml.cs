@@ -304,7 +304,7 @@ public partial class App : Application
         Services.AppIconCache.Initialize(DispatcherQueue);
 
         // Website usage tracker (Pass 4 — active-tab domain sessions).
-        WebsiteUsageService = new Services.WebsiteUsageService(AppUsageService);
+        WebsiteUsageService = new Services.WebsiteUsageService();
 
         WindowService.InitializeWindow(CompactLayoutController.CompactIdealWidth, 40);
 
@@ -471,7 +471,16 @@ public partial class App : Application
 
         ReminderService.Start();
         AppUsageService.Start();
-        WebsiteUsageService.Start();
+        if (Models.AppSettings.WebsiteTrackingEnabled)
+        {
+            var extDir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DynamicIsland", "extension");
+            Services.NativeHostRegistry.RegisterAll(extDir, Models.AppSettings.WebsiteTrackingExtensionId);
+            WebsiteUsageService.Start();
+        }
+
+        Models.AppSettings.Changed += OnSettingsChanged;
 
         // Pass 7 checkpoints: T1 startup-UI-ready, T3 compact-idle baseline at +2 s
         // (after the initial pill animation settles), T9 idle/trend sampler at 60 s.
@@ -596,6 +605,20 @@ public partial class App : Application
                 _p27PopupStep++;
             };
             _p27PopupTimer.Start();
+        }
+    }
+
+    private void OnSettingsChanged()
+    {
+        if (Models.AppSettings.WebsiteTrackingEnabled)
+        {
+            if (!WebsiteUsageService.IsRunning)
+                WebsiteUsageService.Start();
+        }
+        else
+        {
+            if (WebsiteUsageService.IsRunning)
+                WebsiteUsageService.Stop();
         }
     }
 }

@@ -189,6 +189,11 @@ public sealed partial class SettingsPanel : UserControl
         FocusCompletionSoundToggle.IsOn = AppSettings.FocusCompletionSound;
         FocusAutoPauseIdleToggle.IsOn = AppSettings.FocusAutoPauseIdle;
         FocusHotkeyToggle.IsOn = AppSettings.FocusHotkeyEnabled;
+        WebsiteTrackingToggle.IsOn = AppSettings.WebsiteTrackingEnabled;
+        WebsiteTrackingSetup.Visibility = AppSettings.WebsiteTrackingEnabled
+            ? Microsoft.UI.Xaml.Visibility.Visible
+            : Microsoft.UI.Xaml.Visibility.Collapsed;
+        ExtensionIdBox.Text = AppSettings.WebsiteTrackingExtensionId;
         _suppressToggle = false;
 
         int goalMinutes = AppSettings.FocusDailyGoalMinutes;
@@ -624,6 +629,57 @@ public sealed partial class SettingsPanel : UserControl
             && int.TryParse(item.Tag as string, out int minutes))
         {
             AppSettings.SetFocusDailyGoalMinutes(minutes);
+        }
+    }
+
+    private void WebsiteTrackingToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggle) return;
+        AppSettings.SetWebsiteTrackingEnabled(WebsiteTrackingToggle.IsOn);
+        WebsiteTrackingSetup.Visibility = WebsiteTrackingToggle.IsOn
+            ? Microsoft.UI.Xaml.Visibility.Visible
+            : Microsoft.UI.Xaml.Visibility.Collapsed;
+        if (WebsiteTrackingToggle.IsOn)
+        {
+            var extPath = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DynamicIsland", "extension");
+            ExtensionPathText.Text = extPath;
+            var extId = Models.AppSettings.WebsiteTrackingExtensionId;
+            Services.NativeHostRegistry.RegisterAll(extPath, extId);
+        }
+        else
+        {
+            Services.NativeHostRegistry.UnregisterAll();
+        }
+    }
+
+    private void CopyExtensionPath_Click(object sender, RoutedEventArgs e)
+    {
+        var extPath = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "DynamicIsland", "extension");
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage { RequestedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy };
+        package.SetText(extPath);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+    }
+
+    private void ExtensionIdBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        // Live update as user types — no save until they click Save.
+    }
+
+    private void SaveExtensionId_Click(object sender, RoutedEventArgs e)
+    {
+        var id = ExtensionIdBox.Text?.Trim() ?? "";
+        AppSettings.SetWebsiteTrackingExtensionId(id);
+        // Re-register the manifest with the new ID.
+        if (AppSettings.WebsiteTrackingEnabled)
+        {
+            var extPath = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DynamicIsland", "extension");
+            Services.NativeHostRegistry.RegisterAll(extPath, id);
         }
     }
 }
