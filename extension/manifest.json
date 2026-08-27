@@ -6,7 +6,8 @@
   "permissions": [
     "tabs",
     "activeTab",
-    "nativeMessaging"
+    "nativeMessaging",
+    "idle"
   ],
   "background": {
     "service_worker": "background.js"

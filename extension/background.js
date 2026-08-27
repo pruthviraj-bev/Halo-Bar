@@ -5,6 +5,8 @@ const HOST_NAME = "com.halobar.websitetracking";
 
 let connected = false;
 let port = null;
+let focusedWindowId = chrome.windows.WINDOW_ID_NONE;
+let isUserIdle = false; // true when no OS input for 5 minutes
 
 // ── Native messaging connection ──────────────────────────────────────────
 
@@ -87,7 +89,15 @@ function extractDomain(url) {
 }
 
 function reportTab(tab) {
-  if (!tab || !tab.url || !tab.active) return;
+  if (!tab || !tab.url) return;
+  // Don't report when idle — mirrors the 5-min idle cutoff in AppUsageService.
+  if (isUserIdle) return;
+  // Only track the active tab in the currently focused window.
+  // tab.active can be missing from partial onUpdated objects, so also
+  // verify the tab belongs to the focused window.
+  if (!tab.active) return;
+  if (focusedWindowId !== chrome.windows.WINDOW_ID_NONE &&
+      tab.windowId !== focusedWindowId) return;
 
   const url = tab.url;
   if (url.startsWith("chrome://") || url.startsWith("edge://") ||
@@ -125,6 +135,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.windows.onFocusChanged.addListener(async (windowId) => {
+  // Track which window is focused so we only report tabs from that window.
+  focusedWindowId = windowId;
   if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   try {
     const [tab] = await chrome.tabs.query({ active: true, windowId });
@@ -132,11 +144,31 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
   } catch {}
 });
 
+// ── Idle detection ──────────────────────────────────────────────────────
+// Stops reporting after 5 minutes of no OS input (keyboard/mouse),
+// matching the idle cutoff in AppUsageService.
+
+const IDLE_TIMEOUT_SECONDS = 600; // 10 minutes
+
+chrome.idle.onStateChanged.addListener((newState) => {
+  isUserIdle = (newState === "idle" || newState === "locked");
+});
+
 // ── Start ────────────────────────────────────────────────────────────────
 
 (async () => {
   await initBrowserDetection();
   connectToHost();
+  // Initialize idle state.
+  try {
+    const state = await chrome.idle.queryState(IDLE_TIMEOUT_SECONDS);
+    isUserIdle = (state === "idle" || state === "locked");
+  } catch {}
+  // Initialize focused window and report its active tab.
+  try {
+    const win = await chrome.windows.getCurrent({ populate: false });
+    focusedWindowId = win.id;
+  } catch {}
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     if (tabs[0]) reportTab(tabs[0]);
   });

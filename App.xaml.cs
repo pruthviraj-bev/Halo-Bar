@@ -612,12 +612,12 @@ public partial class App : Application
     {
         if (Models.AppSettings.WebsiteTrackingEnabled)
         {
-            if (!WebsiteUsageService.IsRunning)
-                WebsiteUsageService.Start();
+            if (WebsiteUsageService == null || !WebsiteUsageService.IsRunning)
+                WebsiteUsageService?.Start();
         }
         else
         {
-            if (WebsiteUsageService.IsRunning)
+            if (WebsiteUsageService != null && WebsiteUsageService.IsRunning)
                 WebsiteUsageService.Stop();
         }
     }

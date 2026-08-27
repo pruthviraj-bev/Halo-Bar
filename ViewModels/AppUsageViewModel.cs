@@ -261,12 +261,17 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
             _ => "Your screen time today",
         };
 
+        // Take a single snapshot of each service's records — avoids repeated
+        // lock + ToList() calls from UpdateHasWebsites / PopulateSubRows.
+        var appRecords = _service.Records;
+        var websiteRecords = _websiteService.Records;
+
         // Sessions never cross midnight (the engine splits them), so the
         // start date is the owning day.
         var seconds = new Dictionary<string, double>();
         var names = new Dictionary<string, string>();
 
-        foreach (var r in _service.Records)
+        foreach (var r in appRecords)
         {
             if (r.StartTime < windowStart) continue;
             if (!MatchesSearch(r.AppId, r.DisplayName)) continue;
@@ -283,7 +288,7 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
         }
 
         // ── Compute daily breakdown for the chart ──────────────────────
-        var allDayRecords = _service.Records.Where(r => r.StartTime >= windowStart).ToList();
+        var allDayRecords = appRecords.Where(r => r.StartTime >= windowStart).ToList();
         var perDay = allDayRecords.GroupBy(r => r.StartTime.Date)
             .ToDictionary(g => g.Key, g => g.Sum(r => r.DurationSeconds));
         int dayCount = Period == AppUsagePeriod.Today ? 1
@@ -302,7 +307,7 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
             var sel = SelectedDay.Value.Date;
             var daySeconds = new Dictionary<string, double>();
             var dayNames = new Dictionary<string, string>();
-            foreach (var r in _service.Records)
+            foreach (var r in appRecords)
             {
                 if (r.StartTime.Date != sel) continue;
                 if (!MatchesSearch(r.AppId, r.DisplayName)) continue;
@@ -366,19 +371,19 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
         }
 
         IsEmpty = Rows.Count == 0;
-        UpdateHasWebsites();
-        RepopulateExpandedSubRows();
+        UpdateHasWebsites(websiteRecords);
+        RepopulateExpandedSubRows(websiteRecords);
     }
 
     /// <summary>Marks rows whose AppId is a supported browser with website data.</summary>
-    private void UpdateHasWebsites()
+    private void UpdateHasWebsites(IReadOnlyList<Services.WebsiteRecord> websiteRecords)
     {
         var trackingOn = Models.AppSettings.WebsiteTrackingEnabled && _websiteService.IsRunning;
         var session = _websiteService.CurrentSession;
         foreach (var row in Rows)
         {
             if (!trackingOn) { row.HasWebsites = false; continue; }
-            var hasData = _websiteService.Records.Any(
+            var hasData = websiteRecords.Any(
                 r => r.Browser.Equals(row.AppId, StringComparison.OrdinalIgnoreCase)
                      && r.Date >= _windowStart);
             if (!hasData && session.HasValue
@@ -395,15 +400,15 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
         var row = Rows.FirstOrDefault(r => r.AppId == appId);
         if (row == null) return;
         row.IsExpanded = !row.IsExpanded;
-        if (row.IsExpanded) PopulateSubRows(row);
+        if (row.IsExpanded) PopulateSubRows(row, _websiteService.Records);
     }
 
     /// <summary>Fills a browser row's sub-rows with its top websites.</summary>
-    private void PopulateSubRows(AppUsageRow row)
+    private void PopulateSubRows(AppUsageRow row, IReadOnlyList<Services.WebsiteRecord> websiteRecords)
     {
         row.WebsiteSubRows.Clear();
         var perDomain = new Dictionary<string, double>();
-        foreach (var r in _websiteService.Records)
+        foreach (var r in websiteRecords)
         {
             if (!r.Browser.Equals(row.AppId, StringComparison.OrdinalIgnoreCase)) continue;
             if (r.Date < _windowStart) continue;
@@ -420,11 +425,11 @@ public sealed class AppUsageViewModel : INotifyPropertyChanged
     }
 
     /// <summary>Refreshes sub-rows for any currently expanded browser row.</summary>
-    private void RepopulateExpandedSubRows()
+    private void RepopulateExpandedSubRows(IReadOnlyList<Services.WebsiteRecord> websiteRecords)
     {
         foreach (var row in Rows)
         {
-            if (row.IsExpanded) PopulateSubRows(row);
+            if (row.IsExpanded) PopulateSubRows(row, websiteRecords);
         }
     }
 

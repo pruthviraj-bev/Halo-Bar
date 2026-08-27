@@ -25,7 +25,7 @@ public sealed class AppUsageService
 {
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(60);
-    private const int IdleCutoffMs = 5 * 60 * 1000;   // 5 min AFK pauses usage
+    private const int IdleCutoffMs = 10 * 60 * 1000;  // 10 min AFK pauses usage
     private const int RetentionDays = 35;             // raw records kept 35 days
     private const double MinSessionSeconds = 1.0;     // below this = alt-tab noise, dropped
 

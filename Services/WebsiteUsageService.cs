@@ -43,6 +43,13 @@ public sealed class WebsiteUsageService
     private DateTime _openDate;
     private DateTime _lastStreamRead = DateTime.MinValue;
 
+    // In-memory staleness: tracks when we last received DIFFERENT content
+    // from the stream file. If the content is identical for > 30 s, the
+    // extension is idle and we close the session. More reliable than
+    // File.GetLastWriteTime which can be stale on NTFS.
+    private string _lastStreamContent = "";
+    private DateTime _lastContentChange = DateTime.Now;
+
     /// <summary>Aggregated records (Pass 2 ViewModel aggregation source).</summary>
     public IReadOnlyList<WebsiteRecord> Records { get { lock (_gate) return _records.ToList(); } }
 
@@ -93,23 +100,26 @@ public sealed class WebsiteUsageService
     {
         try
         {
-            List<WebsiteRecord> records;
-            WebsiteRecord? open;
+            WebsiteUsageSnapshot snapshot;
             lock (_gate)
             {
                 var cutoff = DateTime.Now.AddDays(-RetentionDays);
                 _records.RemoveAll(r => r.LastActive < cutoff);
-                records = _records.ToList();
-                open = _openDomain.Length == 0 ? null : new WebsiteRecord
+                snapshot = new WebsiteUsageSnapshot
                 {
-                    Domain = _openDomain,
-                    Browser = _openBrowser,
-                    Date = _openDate,
-                    DurationSeconds = _openSeconds,
-                    LastActive = DateTime.Now,
+                    Records = _records.ToList(),
+                    OpenSession = _openDomain.Length == 0 ? null : new WebsiteRecord
+                    {
+                        Domain = _openDomain,
+                        Browser = _openBrowser,
+                        Date = _openDate,
+                        DurationSeconds = _openSeconds,
+                        LastActive = DateTime.Now,
+                    },
                 };
             }
-            WebsiteUsageStore.Save(new WebsiteUsageSnapshot { Records = records, OpenSession = open });
+            // Disk I/O outside the lock — poll thread not blocked.
+            WebsiteUsageStore.Save(snapshot);
         }
         catch (Exception ex)
         {
@@ -153,6 +163,22 @@ public sealed class WebsiteUsageService
             return;
         }
 
+        // In-memory staleness: if the stream content hasn't changed for
+        // > 30 s, the extension is idle (no OS input for 5 min) and stopped
+        // sending updates. Close the session so time stops accumulating.
+        // More reliable than File.GetLastWriteTime on NTFS.
+        var rawContent = update.Value.RawContent;
+        if (rawContent != _lastStreamContent)
+        {
+            _lastStreamContent = rawContent;
+            _lastContentChange = now;
+        }
+        else if ((now - _lastContentChange).TotalSeconds > 30)
+        {
+            CloseOpenSession();
+            return;
+        }
+
         var domain = update.Value.Domain;
         var browser = NormalizeBrowserName(update.Value.Browser);
 
@@ -184,8 +210,9 @@ public sealed class WebsiteUsageService
     /// Reads the latest entry from the stream file. The native host writes
     /// JSON lines; we read the LAST line as the most recent active tab.
     /// Returns null if the file is missing, empty, or unreadable.
+    /// The raw content string is returned for staleness comparison.
     /// </summary>
-    private (string Domain, string Browser)? ReadStreamFile()
+    private (string Domain, string Browser, string RawContent)? ReadStreamFile()
     {
         try
         {
@@ -213,7 +240,7 @@ public sealed class WebsiteUsageService
             var browser = root.GetProperty("browser").GetString() ?? "unknown";
 
             if (string.IsNullOrWhiteSpace(domain) || domain.Length < 2) return null;
-            return (domain.ToLowerInvariant(), browser.ToLowerInvariant());
+            return (domain.ToLowerInvariant(), browser.ToLowerInvariant(), lastLine);
         }
         catch
         {
