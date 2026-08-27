@@ -69,20 +69,85 @@ public sealed partial class SettingsPanel : UserControl
         => BackRequested?.Invoke(this, EventArgs.Empty);
 
     /// <summary>
-    /// "Check for updates" — opens the Halo Bar GitHub repository in the
-    /// default browser (release page lives on the main repo URL).
+    /// Checks GitHub for a new Halo Bar release. If an update is available,
+    /// shows the "Update now" button; otherwise opens the GitHub page.
     /// </summary>
     private async void CheckForUpdates_Click(object sender, RoutedEventArgs e)
     {
         try
         {
-            await Windows.System.Launcher.LaunchUriAsync(
-                new Uri("https://github.com/pruthviraj-bev/Halo-Bar"));
+            UpdateStatusText.Text = "Checking...";
+            CheckForUpdatesButton.IsEnabled = false;
+
+            var result = await Services.UpdateService.CheckForUpdateAsync();
+
+            if (result.UpdateAvailable)
+            {
+                UpdateStatusText.Text = $"Update available: {result.LatestVersion}";
+                UpdateNowButton.Visibility = Visibility.Visible;
+                UpdateNowText.Text = $"Update to {result.LatestVersion}";
+                _pendingDownloadUrl = result.DownloadUrl;
+                _pendingLatestVersion = result.LatestVersion;
+            }
+            else
+            {
+                UpdateStatusText.Text = $"Up to date ({result.CurrentVersion})";
+                UpdateNowButton.Visibility = Visibility.Collapsed;
+                // Fall back to opening GitHub page.
+                await Windows.System.Launcher.LaunchUriAsync(
+                    new Uri("https://github.com/pruthviraj-bev/Halo-Bar"));
+            }
         }
         catch (Exception ex)
         {
-            Logger.Error("CheckForUpdates: failed to open repository", ex);
+            UpdateStatusText.Text = "Check failed";
+            Logger.Error("CheckForUpdates: failed", ex);
+            await Windows.System.Launcher.LaunchUriAsync(
+                new Uri("https://github.com/pruthviraj-bev/Halo-Bar"));
         }
+        finally
+        {
+            CheckForUpdatesButton.IsEnabled = true;
+        }
+    }
+
+    private string? _pendingDownloadUrl;
+    private string? _pendingLatestVersion;
+
+    private async void UpdateNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_pendingDownloadUrl)) return;
+
+        try
+        {
+            UpdateNowButton.IsEnabled = false;
+            UpdateNowText.Text = "Downloading...";
+
+            var scriptPath = await Services.UpdateService.PrepareUpdateAsync(_pendingDownloadUrl);
+            if (scriptPath == null)
+            {
+                UpdateNowText.Text = "Download failed";
+                UpdateNowButton.IsEnabled = true;
+                return;
+            }
+
+            UpdateNowText.Text = "Installing...";
+            // Brief delay so the user sees the status before we exit.
+            await System.Threading.Tasks.Task.Delay(500);
+            Services.UpdateService.LaunchUpdateAndExit(scriptPath);
+        }
+        catch (Exception ex)
+        {
+            UpdateNowText.Text = "Install failed";
+            UpdateNowButton.IsEnabled = true;
+            Logger.Error("UpdateNow: failed", ex);
+        }
+    }
+
+    private void AutoUpdateToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggle) return;
+        Models.AppSettings.SetAutoUpdateEnabled(AutoUpdateToggle.IsOn);
     }
 
     // ── Nav ─────────────────────────────────────────────────────────────────
@@ -96,6 +161,7 @@ public sealed partial class SettingsPanel : UserControl
         ClipboardSection.Visibility = tag == "clipboard" ? Visibility.Visible : Visibility.Collapsed;
         BluetoothSection.Visibility = tag == "bluetooth" ? Visibility.Visible : Visibility.Collapsed;
         PrivacySection.Visibility = tag == "privacy" ? Visibility.Visible : Visibility.Collapsed;
+        UpdatesSection.Visibility = tag == "updates" ? Visibility.Visible : Visibility.Collapsed;
 
         SetNavActive(NavGeneral, tag == "general");
         SetNavActive(NavAppearance, tag == "appearance");
@@ -104,6 +170,7 @@ public sealed partial class SettingsPanel : UserControl
         SetNavActive(NavClipboard, tag == "clipboard");
         SetNavActive(NavBluetooth, tag == "bluetooth");
         SetNavActive(NavPrivacy, tag == "privacy");
+        SetNavActive(NavUpdates, tag == "updates");
 
         AnimateSectionIn(tag switch
         {
@@ -113,7 +180,8 @@ public sealed partial class SettingsPanel : UserControl
             "systemmonitor" => SystemMonitorSection,
             "clipboard" => ClipboardSection,
             "bluetooth" => BluetoothSection,
-            _ => PrivacySection,
+            "privacy" => PrivacySection,
+            _ => UpdatesSection,
         });
     }
 
@@ -194,6 +262,9 @@ public sealed partial class SettingsPanel : UserControl
             ? Microsoft.UI.Xaml.Visibility.Visible
             : Microsoft.UI.Xaml.Visibility.Collapsed;
         ExtensionIdBox.Text = AppSettings.WebsiteTrackingExtensionId;
+        AutoUpdateToggle.IsOn = AppSettings.AutoUpdateEnabled;
+        var ver = Services.UpdateService.GetCurrentVersion();
+        VersionText.Text = $"Version {ver.Major}.{ver.Minor}.{ver.Build}";
         _suppressToggle = false;
 
         int goalMinutes = AppSettings.FocusDailyGoalMinutes;

@@ -286,6 +286,7 @@
                     <Button x:Name="NavClipboard" Content="Clipboard" Style="{StaticResource NavButtonStyle}" Tag="clipboard" Click="NavButton_Click" />
                     <Button x:Name="NavBluetooth" Content="Bluetooth" Style="{StaticResource NavButtonStyle}" Tag="bluetooth" Click="NavButton_Click" />
                     <Button x:Name="NavPrivacy" Content="Privacy" Style="{StaticResource NavButtonStyle}" Tag="privacy" Click="NavButton_Click" />
+                    <Button x:Name="NavUpdates" Content="Updates" Style="{StaticResource NavButtonStyle}" Tag="updates" Click="NavButton_Click" />
                 </StackPanel>
             </Grid>
 
@@ -388,6 +389,26 @@
                                         <ComboBoxItem Content="6 hours" Tag="360" />
                                         <ComboBoxItem Content="8 hours" Tag="480" />
                                     </ComboBox>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- UPDATES -->
+                    <StackPanel x:Name="UpdatesSection" Visibility="Collapsed" Spacing="8">
+                        <Border Style="{StaticResource SectionCardStyle}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Updates" Style="{StaticResource SectionTitleStyle}" />
+                                <Grid Style="{StaticResource SettingRowStyle}" ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Automatic updates" Style="{StaticResource SettingLabelStyle}" />
+                                        <TextBlock Text="Check for new versions on GitHub when Halo Bar starts."
+                                                   Style="{StaticResource SettingHintStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="AutoUpdateToggle"
+                                                  Style="{StaticResource HaloToggleStyle}"
+                                                  OnContent="" OffContent=""
+                                                  Toggled="AutoUpdateToggle_Toggled" />
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -659,21 +680,30 @@
             </ScrollViewer>
         </Grid>
 
-        <!-- FOOTER: check for updates + version, pinned to the settings page bottom -->
-        <Grid Grid.Row="2" ColumnDefinitions="Auto,*" Margin="16,0,16,12" VerticalAlignment="Bottom">
-            <Button Grid.Column="0" Click="CheckForUpdates_Click"
-                    Background="{StaticResource Semantic.Surface.Raised05}"
-                    BorderThickness="0" CornerRadius="8" Padding="12,8"
-                    HorizontalAlignment="Left" VerticalAlignment="Center"
-                    UseSystemFocusVisuals="False"
-                    ToolTipService.ToolTip="Open the Halo Bar GitHub page">
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <controls:AppIcon Kind="Link" Width="14" Height="14" Fill="{ThemeResource AccentBrush}" VerticalAlignment="Center"/>
-                    <TextBlock Text="Check for updates" FontSize="12" FontWeight="SemiBold"
-                               Foreground="{ThemeResource TextSecondaryBrush}" />
-                </StackPanel>
-            </Button>
-            <TextBlock Grid.Column="1" Text="Version 1.0.0" FontSize="13" Opacity="0.55"
+        <!-- FOOTER: auto-update toggle + version, pinned to the settings page bottom -->
+        <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="16,0,16,12" VerticalAlignment="Bottom">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button x:Name="CheckForUpdatesButton" Click="CheckForUpdates_Click"
+                        Background="{StaticResource Semantic.Surface.Raised05}"
+                        BorderThickness="0" CornerRadius="8" Padding="12,8"
+                        UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="Check for updates on GitHub">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <controls:AppIcon Kind="Link" Width="14" Height="14" Fill="{ThemeResource AccentBrush}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="UpdateStatusText" Text="Check for updates" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource TextSecondaryBrush}" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="UpdateNowButton" Click="UpdateNow_Click" Visibility="Collapsed"
+                        Style="{StaticResource AccentActionButtonStyle}"
+                        ToolTipService.ToolTip="Download and install the update">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <controls:AppIcon Kind="Download" Width="14" Height="14" Fill="White" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="UpdateNowText" Text="Update now" FontSize="12" FontWeight="SemiBold" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+            <TextBlock Grid.Column="1" x:Name="VersionText" FontSize="13" Opacity="0.55"
                        Foreground="{ThemeResource TextSecondaryBrush}"
                        HorizontalAlignment="Right" VerticalAlignment="Center" />
         </Grid>

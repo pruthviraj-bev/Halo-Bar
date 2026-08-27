@@ -2660,7 +2660,9 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         TodoEmpty.Visibility = !_calOpen && empty ? Visibility.Visible : Visibility.Collapsed;
         TodoRepeater.Visibility = !_calOpen && !empty ? Visibility.Visible : Visibility.Collapsed;
         TodoStatusRow.Visibility = !_calOpen ? TodoStatusRow.Visibility : Visibility.Collapsed;
-        if (!_calOpen) UpdateTodoStatusRow();
+        CalPanel.Visibility = _calOpen ? Visibility.Visible : Visibility.Collapsed;
+        if (!_calOpen) { UpdateTodoStatusRow(); return; }
+        if (CalGrid.Children.Count == 0) BuildCalendar();
         RefreshCalendar();
     }
 
@@ -3040,9 +3042,233 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
 
     // -- Calendar --
 
-    private void RefreshCalendar() { }
-    private void BuildCalendar() { }
+    private DateTime _calMonth = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private DateTime? _calSelectedDay;
 
-    private void CalPrev_Click(object sender, RoutedEventArgs e) { }
-    private void CalNext_Click(object sender, RoutedEventArgs e) { }
+    private void BuildCalendar()
+    {
+        // Weekday header: S M T W T F S.
+        CalWeekdays.Children.Clear();
+        var dayNames = new[] { "S", "M", "T", "W", "T", "F", "S" };
+        for (int i = 0; i < 7; i++)
+        {
+            CalWeekdays.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var weekday = new TextBlock
+            {
+                Text = dayNames[i],
+                FontSize = 10.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = (Brush)Application.Current.Resources["TextSecondaryBrush"],
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Opacity = 0.8,
+            };
+            Grid.SetColumn(weekday, i);
+            CalWeekdays.Children.Add(weekday);
+        }
+
+        // Month grid: 6 rows × 7 cols of day buttons.
+        for (int r = 0; r < 6; r++)
+        {
+            CalGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        }
+        for (int c = 0; c < 7; c++)
+        {
+            CalGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        }
+        for (int i = 0; i < 42; i++)
+        {
+            var row = i / 7;
+            var col = i % 7;
+            var btn = new Button
+            {
+                Style = (Style)Resources["CalDayButtonStyle"],
+                Tag = new int[] { row, col },
+            };
+            btn.Click += CalDay_Click;
+            Grid.SetRow(btn, row);
+            Grid.SetColumn(btn, col);
+            CalGrid.Children.Add(btn);
+        }
+        RefreshCalendar();
+    }
+
+    private void RefreshCalendar()
+    {
+        if (CalGrid.Children.Count == 0) { BuildCalendar(); return; }
+
+        CalMonthLabel.Text = _calMonth.ToString("MMMM yyyy");
+
+        var today = DateTime.Today;
+        var firstDayOfMonth = _calMonth;
+        var startOfGrid = firstDayOfMonth.AddDays(-(int)firstDayOfMonth.DayOfWeek);
+
+        // Group tasks by their due date.
+        var byDate = new Dictionary<DateTime, List<TaskItem>>();
+        foreach (var t in Tasks)
+        {
+            if (t.DueDate.HasValue)
+            {
+                var d = t.DueDate.Value.Date;
+                if (!byDate.TryGetValue(d, out var list))
+                {
+                    list = new List<TaskItem>();
+                    byDate[d] = list;
+                }
+                list.Add(t);
+            }
+        }
+
+        for (int i = 0; i < 42 && i < CalGrid.Children.Count; i++)
+        {
+            if (CalGrid.Children[i] is not Button btn) continue;
+            var date = startOfGrid.AddDays(i);
+            var inMonth = date.Month == _calMonth.Month;
+            var isToday = date == today;
+
+            var text = (btn.Content as TextBlock) ?? new TextBlock();
+            text.Text = date.Day.ToString();
+            text.FontSize = 11;
+            text.HorizontalAlignment = HorizontalAlignment.Center;
+            text.VerticalAlignment = VerticalAlignment.Center;
+            text.CharacterSpacing = 0;
+
+            // Colouring.
+            Brush textBrush;
+            if (isToday)
+            {
+                textBrush = (Brush)Application.Current.Resources["AccentBrush"];
+                text.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
+            }
+            else
+            {
+                textBrush = inMonth
+                    ? (Brush)Application.Current.Resources["TextPrimaryBrush"]
+                    : (Brush)Application.Current.Resources["TextSecondaryBrush"];
+                textBrush = new SolidColorBrush(((SolidColorBrush)textBrush).Color) { Opacity = inMonth ? 1.0 : 0.35 };
+                text.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+            }
+            text.Foreground = textBrush;
+
+            var selected = date == _calSelectedDay;
+            var hasTasks = byDate.ContainsKey(date);
+
+            // Build a small dot for days with tasks.
+            btn.Background = selected
+                ? (Brush)Application.Current.Resources["AccentBrush"]
+                : new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+
+            if (selected) text.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255));
+
+            // Stack dot indicator under the number.
+            var contentPanel = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Spacing = 2,
+            };
+            contentPanel.Children.Add(text);
+            if (hasTasks)
+            {
+                contentPanel.Children.Add(new Ellipse
+                {
+                    Width = 4,
+                    Height = 4,
+                    Fill = (Brush)Application.Current.Resources["AccentBrush"],
+                });
+            }
+            btn.Content = contentPanel;
+        }
+
+        UpdateCalDayList();
+    }
+
+    private void CalDay_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not int[] rc) return;
+        var row = rc[0];
+        var col = rc[1];
+        var day = (row * 7) + col;
+        var startOfGrid = _calMonth.AddDays(-(int)_calMonth.DayOfWeek);
+        _calSelectedDay = startOfGrid.AddDays(day);
+        RefreshCalendar();
+    }
+
+    private void CalPrev_Click(object sender, RoutedEventArgs e)
+    {
+        _calMonth = _calMonth.AddMonths(-1);
+        RefreshCalendar();
+    }
+
+    private void CalNext_Click(object sender, RoutedEventArgs e)
+    {
+        _calMonth = _calMonth.AddMonths(1);
+        RefreshCalendar();
+    }
+
+    private void UpdateCalDayList()
+    {
+        if (!_calSelectedDay.HasValue)
+        {
+            CalDayTitle.Text = "SELECT A DAY";
+            CalDayList.Children.Clear();
+            return;
+        }
+
+        var selected = _calSelectedDay.Value;
+        var today = DateTime.Today;
+        string title;
+        if (selected == today) title = "TODAY · " + today.ToString("MMM d, yyyy").ToUpperInvariant();
+        else if (selected.Year == today.Year) title = selected.ToString("MMM d, yyyy").ToUpperInvariant();
+        else title = selected.ToString("MMM d, yyyy").ToUpperInvariant();
+        CalDayTitle.Text = title;
+
+        CalDayList.Children.Clear();
+        var dayTasks = Tasks.Where(t => t.DueDate.HasValue && t.DueDate.Value.Date == selected).ToList();
+        if (dayTasks.Count == 0)
+        {
+            CalDayList.Children.Add(new TextBlock
+            {
+                Text = "No tasks due this day.",
+                FontSize = 11.5,
+                Foreground = (Brush)Application.Current.Resources["TextSecondaryBrush"],
+                Opacity = 0.7,
+            });
+            return;
+        }
+
+        foreach (var t in dayTasks)
+        {
+            var row = new Grid { Margin = new Thickness(2, 1, 2, 1) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var bullet = new TextBlock
+            {
+                Text = t.IsCompleted ? "✓" : "•",
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+                Foreground = new SolidColorBrush(
+                    t.Priority switch
+                    {
+                        TodoPriority.High => Windows.UI.Color.FromArgb(255, 232, 90, 90),
+                        TodoPriority.Medium => Windows.UI.Color.FromArgb(255, 242, 170, 96),
+                        TodoPriority.Low => Windows.UI.Color.FromArgb(255, 120, 200, 140),
+                        _ => Windows.UI.Color.FromArgb(255, 150, 150, 150),
+                    }),
+            };
+            var label = new TextBlock
+            {
+                Text = t.Text,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = (Brush)Application.Current.Resources["TextPrimaryBrush"],
+            };
+            Grid.SetColumn(bullet, 0);
+            Grid.SetColumn(label, 1);
+            row.Children.Add(bullet);
+            row.Children.Add(label);
+            CalDayList.Children.Add(row);
+        }
+    }
 }

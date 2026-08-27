@@ -65,6 +65,9 @@ public static class AppSettings
     public static bool WebsiteTrackingEnabled { get; private set; } = false;
     public static string WebsiteTrackingExtensionId { get; private set; } = "";
 
+    // Auto-update: check GitHub releases for new versions on startup.
+    public static bool AutoUpdateEnabled { get; private set; } = true;
+
     private sealed class AppSettingsFile
     {
         public bool StartWithWindows { get; set; }
@@ -88,6 +91,7 @@ public static class AppSettings
         public int? RssAutoRefreshMinutes { get; set; }
         public bool? WebsiteTrackingEnabled { get; set; }
         public string? WebsiteTrackingExtensionId { get; set; }
+        public bool? AutoUpdateEnabled { get; set; }
     }
 
     /// <summary>
@@ -145,6 +149,7 @@ public static class AppSettings
                 RssAutoRefreshMinutes = Math.Clamp(data.RssAutoRefreshMinutes.Value, 1, 1440);
             if (data.WebsiteTrackingEnabled.HasValue) WebsiteTrackingEnabled = data.WebsiteTrackingEnabled.Value;
             if (!string.IsNullOrWhiteSpace(data.WebsiteTrackingExtensionId)) WebsiteTrackingExtensionId = data.WebsiteTrackingExtensionId;
+            if (data.AutoUpdateEnabled.HasValue) AutoUpdateEnabled = data.AutoUpdateEnabled.Value;
         }
         catch (Exception ex)
         {
@@ -183,6 +188,7 @@ public static class AppSettings
                 RssAutoRefreshMinutes = RssAutoRefreshMinutes,
                 WebsiteTrackingEnabled = WebsiteTrackingEnabled,
                 WebsiteTrackingExtensionId = WebsiteTrackingExtensionId,
+                AutoUpdateEnabled = AutoUpdateEnabled,
             };
             File.WriteAllText(SettingsFile, JsonSerializer.Serialize(data, SerializerOptions));
         }
@@ -372,6 +378,14 @@ public static class AppSettings
         var trimmed = (id ?? "").Trim();
         if (string.Equals(WebsiteTrackingExtensionId, trimmed, StringComparison.Ordinal)) return;
         WebsiteTrackingExtensionId = trimmed;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public static void SetAutoUpdateEnabled(bool value)
+    {
+        if (AutoUpdateEnabled == value) return;
+        AutoUpdateEnabled = value;
         Save();
         Changed?.Invoke();
     }

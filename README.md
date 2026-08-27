@@ -155,6 +155,10 @@ Demo screenshots:
 * **Bluetooth** — connected-device popups with GATT battery readouts
 * **Focus sessions** — Pomodoro timer with round tracking and a completion ring
 * **File shelf** — drag-and-drop file stash with thumbnails, launch and delete
+* **To-Do list** — tasks with due dates, reminders, priorities and a built-in month calendar
+* **Screen Time** — app and website usage tracking with idle detection (10-minute timeout)
+* **Website tracking** — browser extension (Chromium MV3, Native Messaging) reports the active tab
+* **Auto-updater** — checks GitHub releases and installs updates in place
 * **Taskbar width-awareness** — auto-shrinks/expands based on taskbar crowding (170/250/320 DIPs) with hysteresis
 * **Fullscreen suppression** — hides the window entirely in fullscreen mode
 * **Acrylic / Mica backdrop** — real Windows composition materials
@@ -174,6 +178,9 @@ Halo Bar is a widget, not a classic app — it lives on your taskbar and has no 
 * Click a **clipboard item** to copy it back; use the All/Pinned filter pills and search to find history.
 * Drag files onto the **File Shelf** to stash them.
 * Use the **Focus card** to start a Pomodoro session.
+* Open the **To-Do card** (Page 2) and hit the calendar toggle to jump between months and see which days have tasks due.
+* Enable **Screen Time** from Settings and opt into **website tracking** to log the sites you visit (PowerShell origin tracking works out of the box; the Chromium extension reports your active tab).
+* Watch the **Updates** section of Settings — Halo Bar checks GitHub releases automatically and can update itself.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -190,6 +197,9 @@ Halo Bar is a widget, not a classic app — it lives on your taskbar and has no 
 - [x] Bluetooth device popups
 - [x] Focus sessions / Pomodoro
 - [x] File shelf (drag-and-drop)
+- [x] To-Do list with calendar
+- [x] Screen Time (app + website usage)
+- [x] Auto-updater
 - [x] Settings page
 - [x] V1 installer (Inno Setup + bundled runtime)
 - [ ] Code signing for the installer

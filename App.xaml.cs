@@ -482,6 +482,27 @@ public partial class App : Application
 
         Models.AppSettings.Changed += OnSettingsChanged;
 
+        // Auto-update: fire-and-forget check on startup (non-blocking).
+        if (Models.AppSettings.AutoUpdateEnabled)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await Services.UpdateService.CheckForUpdateAsync();
+                    if (result.UpdateAvailable)
+                    {
+                        Helpers.Logger.Info($"[UPDATE] v{result.LatestVersion} available (current={result.CurrentVersion})");
+                        // TODO: surface a notification in the dashboard (for now, logged only).
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Helpers.Logger.Info($"[UPDATE] startup check failed: {ex.Message}");
+                }
+            });
+        }
+
         // Pass 7 checkpoints: T1 startup-UI-ready, T3 compact-idle baseline at +2 s
         // (after the initial pill animation settles), T9 idle/trend sampler at 60 s.
         Helpers.ProcessMemoryProfiler.Checkpoint("StartupUiReady");
