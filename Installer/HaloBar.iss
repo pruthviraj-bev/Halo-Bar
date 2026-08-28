@@ -9,7 +9,7 @@
 ; Output: Installer\Output\HaloBar-Setup-1.0.0.exe
 
 #define MyAppName "Halo Bar"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.1.1"
 #define MyAppExeName "DynamicIsland.exe"
 #define MyAppPublisher "pruthviraj-bev"
 #define MyAppURL "https://github.com/pruthviraj-bev/Halo-Bar"
