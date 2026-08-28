@@ -2660,6 +2660,7 @@ public sealed partial class ExpandedDashboard : UserControl, INotifyPropertyChan
         TodoEmpty.Visibility = !_calOpen && empty ? Visibility.Visible : Visibility.Collapsed;
         TodoRepeater.Visibility = !_calOpen && !empty ? Visibility.Visible : Visibility.Collapsed;
         TodoStatusRow.Visibility = !_calOpen ? TodoStatusRow.Visibility : Visibility.Collapsed;
+        Composer.Visibility = !_calOpen ? Visibility.Visible : Visibility.Collapsed;
         CalPanel.Visibility = _calOpen ? Visibility.Visible : Visibility.Collapsed;
         if (!_calOpen) { UpdateTodoStatusRow(); return; }
         if (CalGrid.Children.Count == 0) BuildCalendar();
