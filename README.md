@@ -14,6 +14,7 @@
 [![Forks][forks-shield]][forks-url]
 [![Stargazers][stars-shield]][stars-url]
 [![Issues][issues-shield]][issues-url]
+[![Total Downloads][downloads-shield]][releases-url]
 
 
 <!-- PROJECT LOGO -->
@@ -253,6 +254,8 @@ Project Link: [https://github.com/pruthviraj-bev/Halo-Bar](https://github.com/pr
 [stars-url]: https://github.com/pruthviraj-bev/Halo-Bar/stargazers
 [issues-shield]: https://img.shields.io/github/issues/pruthviraj-bev/Halo-Bar.svg?style=for-the-badge
 [issues-url]: https://github.com/pruthviraj-bev/Halo-Bar/issues
+[downloads-shield]: https://img.shields.io/github/downloads/pruthviraj-bev/Halo-Bar/total?style=for-the-badge
+[releases-url]: https://github.com/pruthviraj-bev/Halo-Bar/releases
 [.NET]: https://img.shields.io/badge/.NET-512BD4?style=for-the-badge&logo=dotnet&logoColor=white
 [.NET-url]: https://dotnet.microsoft.com/
 [C#]: https://img.shields.io/badge/C%23-239120?style=for-the-badge&logo=csharp&logoColor=white
